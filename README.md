@@ -107,8 +107,9 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `create_bin` | Finds or creates a Media Pool sub-bin by name; returns the existing one if it's already there | `name`; `parent_bin_path` (default `/`) | writes |
 | `import_media` | Imports existing files into the Media Pool under a bin path | `file_paths` (absolute, 1..50); `bin_path` (default `/`) | writes |
 | `append_clips` | Appends Media Pool clips (by unique id) to one video track of the current timeline, in order, after whatever is already there | `clips` (unique_id, optional start_frame/end_frame, 1..100); `track_index` (default 1, must exist) | writes |
+| `delete_timeline_items` | Removes one or more clips from the current timeline by unique id, searched across every video, audio and subtitle track | `unique_ids` (1..200); `ripple_delete` (default `false`); `confirm` must be `true` | destructive |
 
-Every tool declares its access hints to the client. `delete_markers` refuses without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
+Every tool declares its access hints to the client. `delete_markers` and `delete_timeline_items` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
 Marker colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream.
 
@@ -300,7 +301,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 24 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 25 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

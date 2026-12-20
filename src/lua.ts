@@ -658,6 +658,48 @@ return { ok = true, timeline = tl:GetName(), track_index = track_index, requeste
 `;
 }
 
+/**
+ * delete_timeline_items: Timeline:DeleteClips(timelineItems, rippleDelete) on items found by
+ * unique_id across every track of every type (video, audio, subtitle), since a caller gives only
+ * the id and not which track it lives on.
+ */
+export function deleteTimelineItemsSnippet(uniqueIds: readonly string[], rippleDelete: boolean): string {
+  return `${PRELUDE}${NEED_TIMELINE}local wanted = ${luaStringList(uniqueIds)}
+local ripple = ${luaBool(rippleDelete)}
+local track_types = { "video", "audio", "subtitle" }
+local found_items, found_set = {}, {}
+for t = 1, #track_types do
+  local tt = track_types[t]
+  local track_count = tl:GetTrackCount(tt) or 0
+  for idx = 1, track_count do
+    local items = tl:GetItemListInTrack(tt, idx) or {}
+    for i = 1, #items do
+      local id = items[i]:GetUniqueId()
+      for w = 1, #wanted do
+        if wanted[w] == id and not found_set[id] then
+          found_set[id] = true
+          found_items[#found_items + 1] = items[i]
+        end
+      end
+    end
+  end
+end
+local missing = {}
+for w = 1, #wanted do
+  if not found_set[wanted[w]] then missing[#missing + 1] = wanted[w] end
+end
+if #missing > 0 then
+  return { ok = false, error = "timeline item(s) not found by unique_id: " .. table.concat(missing, ", "), missing = missing }
+end
+local deleted_names = {}
+for i = 1, #found_items do deleted_names[#deleted_names + 1] = found_items[i]:GetName() end
+if not tl:DeleteClips(found_items, ripple) then
+  return { ok = false, error = "DeleteClips returned false", requested = #found_items }
+end
+return { ok = true, timeline = tl:GetName(), ripple_delete = ripple, deleted_count = #found_items, deleted = deleted_names }
+`;
+}
+
 /** Every snippet with representative arguments, for the syntax-check test. */
 export function allSnippetSamples(): Record<string, string> {
   return {
@@ -689,5 +731,7 @@ export function allSnippetSamples(): Record<string, string> {
     importMedia: importMediaSnippet(['/Users/x/clip "1".mp4', '/tmp/clip2.mp4'], []),
     importMediaIntoBin: importMediaSnippet(['/tmp/clip.mp4'], ['B-roll']),
     appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),
+    deleteTimelineItems: deleteTimelineItemsSnippet(['id "1"', 'id2'], false),
+    deleteTimelineItemsRipple: deleteTimelineItemsSnippet(['id1'], true),
   };
 }

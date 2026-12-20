@@ -51,6 +51,7 @@ const TOOL_NAMES = [
   'set_current_timeline', 'open_project', 'render_current_timeline', 'get_render_status',
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
+  'delete_timeline_items',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -248,7 +249,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 24 tools', async () => {
+  await check('tools/list has the 25 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -574,8 +575,28 @@ return tl:GetStartTimecode()`);
         expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
         expect(/does not exist/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
       });
+      await check('delete_timeline_items refuses without confirm, then removes the appended item from V1', async () => {
+        const items = await call('get_timeline_items', { track_type: 'video', track_index: 1, offset: 0, limit: 500 });
+        expect(!items.isError, items.data.error ?? items.text);
+        const appended = asList(items.data.items).find((it) => it.media_pool_item_id === st.importedClipId);
+        expect(appended && typeof appended.unique_id === 'string', `appended item not found: ${JSON.stringify(items.data.items)}`);
+        const appendedItemId = appended.unique_id;
+        const refused = await call('delete_timeline_items', { unique_ids: [appendedItemId] });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        const r = await call('delete_timeline_items', { unique_ids: [appendedItemId], confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.deleted_count === 1, `deleted_count ${r.data.deleted_count}`);
+        return `removed ${JSON.stringify(r.data.deleted)}`;
+      });
+      await check('delete_timeline_items surfaces an unknown unique_id', async () => {
+        const r = await call('delete_timeline_items', { unique_ids: ['RLB_no_such_item'], confirm: true });
+        expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
+        expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
     } else if (binCreated) {
       line('SKIP', 'append_clips', `no content on ${SMOKE_TIMELINE}`);
+      line('SKIP', 'delete_timeline_items', `no content on ${SMOKE_TIMELINE}`);
     }
 
     let markersAdded = 0;

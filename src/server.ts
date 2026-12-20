@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 24 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 25 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -18,6 +18,7 @@ import {
   createBinSnippet,
   createTimelineSnippet,
   deleteMarkersSnippet,
+  deleteTimelineItemsSnippet,
   duplicateTimelineSnippet,
   importMediaSnippet,
   listClipsSnippet,
@@ -65,6 +66,7 @@ export const TOOL_NAMES = [
   'create_bin',
   'import_media',
   'append_clips',
+  'delete_timeline_items',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -76,9 +78,9 @@ Lua in run_lua runs inside Resolve with the live \`resolve\` global (\`fusion\` 
 
 Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, ArchiveProject, LoadProject on an unsaved project) block the bridge until they finish, and the bridge cannot answer Resolve's modal dialogs: start renders with render_current_timeline and poll get_render_status instead of waiting inside run_lua.
 
-Destructive tools (delete_markers) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
+Destructive tools (delete_markers, delete_timeline_items) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline and create_timeline also require confirm=true: they add a permanent, visible timeline to the open project. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline and delete_timeline_items also require confirm=true: they add or remove permanent, visible content in the open project. undo_hint reports the last backup this session and how to restore one by hand.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track.`;
 
@@ -909,6 +911,30 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = await runSnippet(appendClipsSnippet(specs, track_index));
         if ('result' in r) return r.result;
         return ok({ ...r.data, items: asList(r.data['items']) });
+      }),
+  );
+
+  // 25. delete_timeline_items --------------------------------------------------------------------
+  server.registerTool(
+    'delete_timeline_items',
+    {
+      title: 'Delete timeline items',
+      description:
+        'Removes one or more clips from the current timeline by unique_id (from get_timeline_items), searched across every video, audio and subtitle track (Timeline:DeleteClips). ripple_delete closes the gap on each track by shifting later items earlier; the default leaves a gap. Destructive and not undoable through this server: it refuses unless confirm is true. It does not delete the underlying Media Pool clip.',
+      inputSchema: z.object({
+        unique_ids: z.array(z.string().min(1).max(200)).min(1).max(200).describe('TimelineItem unique_id values to remove, from get_timeline_items.'),
+        ripple_delete: z.boolean().default(false).describe('true shifts later items on each affected track earlier to close the gap; false (default) leaves a gap.'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to the deletion.'),
+      }),
+      outputSchema: z.looseObject({ timeline: z.string(), ripple_delete: z.boolean(), deleted_count: z.number(), deleted: z.array(z.string()) }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ unique_ids, ripple_delete, confirm }) =>
+      guard('delete_timeline_items', async () => {
+        if (!confirm) return fail(`refused: deleting ${unique_ids.length} timeline item(s) needs confirm=true; ask the user, then call again with confirm=true`, { unique_ids });
+        const r = await runSnippet(deleteTimelineItemsSnippet(unique_ids, ripple_delete));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, deleted: asList(r.data['deleted']) });
       }),
   );
 

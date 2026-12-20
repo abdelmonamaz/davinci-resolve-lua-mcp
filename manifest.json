@@ -96,7 +96,8 @@
     { "name": "capture_frame", "description": "Export the current frame of the current timeline as a still image, optionally seeking to a timecode first." },
     { "name": "create_bin", "description": "Find or create a Media Pool sub-bin by name under a bin path; returns the existing one if it's already there." },
     { "name": "import_media", "description": "Import existing files into the Media Pool under a bin path; returns the new clips." },
-    { "name": "append_clips", "description": "Append Media Pool clips, by unique id, to one existing video track of the current timeline, in order." }
+    { "name": "append_clips", "description": "Append Media Pool clips, by unique id, to one existing video track of the current timeline, in order." },
+    { "name": "delete_timeline_items", "description": "Remove one or more clips from the current timeline by unique id, searched across every track; requires confirm=true." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

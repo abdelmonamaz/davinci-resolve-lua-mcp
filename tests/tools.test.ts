@@ -1,4 +1,4 @@
-// The 24 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 25 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 24 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 25 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -108,7 +108,7 @@ test('tools/list: exactly the 24 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.readOnlyHint, true, `${n} read-only`);
       assert.equal(byName[n]?.destructiveHint, false);
     }
-    for (const n of ['run_lua', 'delete_markers']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
+    for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
     for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -545,6 +545,35 @@ test('append_clips finds clips by unique_id, never sends recordFrame, and surfac
     assert.match(stub.lastCode(), /unique_id = "c1", start_frame = 10, end_frame = 59/);
     assert.match(stub.lastCode(), /unique_id = "c2" \}/);
     assert.ok(!stub.lastCode().includes('recordFrame'), 'never sends recordFrame');
+  } finally {
+    await r.close();
+  }
+});
+
+test('delete_timeline_items refuses without confirm, searches every track type and surfaces a missing id', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'timeline item(s) not found by unique_id: nope', missing: ['nope'] } },
+    { result: { ok: true, timeline: 'TL', ripple_delete: false, deleted_count: 2, deleted: ['a', 'b'] } },
+  );
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({ name: 'delete_timeline_items', arguments: { unique_ids: ['c1'] } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const missing = await r.client.callTool({ name: 'delete_timeline_items', arguments: { unique_ids: ['nope'], confirm: true } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /not found by unique_id/);
+
+    const ok = structured(
+      await r.client.callTool({ name: 'delete_timeline_items', arguments: { unique_ids: ['c1', 'c2'], ripple_delete: true, confirm: true } }),
+    );
+    assert.equal(ok['deleted_count'], 2);
+    assert.deepEqual(ok['deleted'], ['a', 'b']);
+    assert.match(stub.lastCode(), /local wanted = \{ "c1", "c2" \}/);
+    assert.match(stub.lastCode(), /local ripple = true/);
+    assert.match(stub.lastCode(), /DeleteClips\(found_items, ripple\)/);
   } finally {
     await r.close();
   }
