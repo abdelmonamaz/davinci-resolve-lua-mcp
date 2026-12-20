@@ -331,3 +331,39 @@ la première version du snippet encodait `unique_id`/`became_current` avec l'idi
 renvoyait quand même le `unique_id` de la timeline déjà supprimée. Le smoke test en direct (pas les
 tests unitaires, qui ne passent jamais par le vrai pont) l'a détecté immédiatement. Corrigé en
 réaffectant de vraies variables locales dans un `if dry_run then ... end` plutôt qu'en ternaire.
+
+## Phase 4 (add_overlay, constantes resolve.COMPOSITE_*)
+
+Le `.pyi` déclare 32 globales `resolve.COMPOSITE_*` (ligne 1909+) comme un simple `TypeAlias` à
+`float`, sans jamais donner leurs valeurs numériques. **Mesuré en direct** (`run_lua` lisant chaque
+globale) : 12 des 32 renvoient un nombre sur ce build, les 20 autres (ex. `COMPOSITE_COLOR_DODGE`,
+`COMPOSITE_SATURATE`, `COMPOSITE_LUMA_MASK`) renvoient `nil` — probablement des constantes réservées
+à une version Studio ou à un usage Fusion différent, non exposées côté script sur l'édition Free.
+Valeurs mesurées et exposées (`COMPOSITE_MODES` dans `lua.ts`) : Normal=0, Add=1, Subtract=2,
+Multiply=4, Screen=5, Overlay=6, HardLight=7, SoftLight=8, Darken=9, Lighten=10, Exclusion=13,
+Hue=14 (notez l'absence de 3, 11, 12 : apparemment d'autres modes existent mais n'ont pas été
+sondés, ou sont `nil` sur ce build). Ces valeurs sont maintenant exposées aussi par
+`set_clip_properties` (`composite_mode`), qui n'avait, avant cette mesure, délibérément pas de champ
+pour `CompositeMode` faute de valeurs connues.
+
+`add_overlay` place un clip du Media Pool (par `unique_id`, trouvé récursivement comme dans
+`append_clips`) sur une piste vidéo qui doit déjà exister (jamais d'`AddTrack`, non mesuré) via
+`MediaPool:AppendToTimeline`, sans `recordFrame` pour la même raison que `append_clips` (résultats
+incohérents mesurés précédemment), puis déplace l'item ajouté à la position demandée avec
+`TimelineItem:SetStart`/`SetEnd`, puis applique `CompositeEnabled`/`CompositeMode`/`Opacity` via
+`SetProperties` (le même mécanisme que `set_clip_properties`). **Mesuré en direct** sur
+`bridge-smoke` (une seule piste vidéo existante) : déplacer l'item ajouté loin en avant (frame
+100000, bien au-delà du contenu existant) avec `Screen` et opacité 70 a réussi du premier coup,
+`CompositeMode` et `Opacity` confirmés dans `properties` après coup. Un refus de piste inexistante
+(`track_index` 99 sur une timeline à 1 piste) renvoie la même erreur mesurée que celle d'`append_clips`.
+
+**Piège d'ordonnancement SetStart/SetEnd** (anticipé, pas mesuré en échec — seul le cas « avant »
+a été exercé par le smoke test, puisque la piste était vide) : contrairement à `trim_timeline_item`
+qui ne change qu'une seule borne à la fois, `add_overlay` doit toujours changer les deux. Si on
+appelle `SetStart` avant `SetEnd` alors que le nouveau début dépasse la fin actuelle de l'item, Resolve
+refuse (même erreur que `trim_timeline_item` : « past its current end »). Le snippet choisit donc
+l'ordre selon la direction du déplacement (`SetEnd` d'abord si on avance, `SetStart` d'abord si on
+recule ou chevauche), de sorte que chaque appel ne dépend jamais de la valeur qu'on vient tout juste
+de fixer pour l'autre borne. Requiert `confirm=true` : contrairement à `set_clip_properties`,
+`add_overlay` ajoute un clip visible et permanent, ce n'est pas un simple changement de propriété
+réversible.

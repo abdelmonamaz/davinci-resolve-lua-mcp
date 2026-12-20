@@ -1,4 +1,4 @@
-// The 33 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 34 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 33 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 34 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -128,6 +128,7 @@ test('tools/list: exactly the 33 tools, each with title, hints and openWorldHint
       'add_markers_batch',
       'set_timeline_format',
       'import_timeline_file',
+      'add_overlay',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -855,6 +856,57 @@ test('import_timeline_file validates the path before any Lua, refuses without co
     assert.match(stub.lastCode(), /timelineName = "Montage v1"/);
     assert.match(stub.lastCode(), /importSourceClips = true/);
     assert.match(stub.lastCode(), /setProjectSettings = false/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('add_overlay refuses without confirm, maps composite_mode to its measured constant, and surfaces a missing track or item', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'video track 2 does not exist: the timeline has 1 video track(s)', track_count: 1 } },
+    {
+      result: {
+        ok: true,
+        timeline: 'TL',
+        track_index: 1,
+        unique_id: 'ov1',
+        name: 'leak.mov',
+        start: 100,
+        end: 150,
+        duration: 50,
+        properties: { CompositeMode: 5, Opacity: 80 },
+      },
+    },
+  );
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({
+      name: 'add_overlay',
+      arguments: { media_unique_id: 'm1', track_index: 2, start_frame: 100, duration_frames: 50 },
+    });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const missingTrack = await r.client.callTool({
+      name: 'add_overlay',
+      arguments: { media_unique_id: 'm1', track_index: 2, start_frame: 100, duration_frames: 50, confirm: true },
+    });
+    assert.equal(missingTrack.isError, true);
+    assert.match(text(missingTrack), /video track 2 does not exist/);
+
+    const ok = structured(
+      await r.client.callTool({
+        name: 'add_overlay',
+        arguments: { media_unique_id: 'm1', track_index: 1, start_frame: 100, duration_frames: 50, composite_mode: 'Screen', opacity: 80, confirm: true },
+      }),
+    );
+    assert.equal(ok['unique_id'], 'ov1');
+    assert.match(stub.lastCode(), /CompositeMode = 5/);
+    assert.match(stub.lastCode(), /Opacity = 80/);
+    assert.match(stub.lastCode(), /AppendToTimeline/);
+    assert.match(stub.lastCode(), /SetStart/);
+    assert.match(stub.lastCode(), /SetEnd/);
   } finally {
     await r.close();
   }

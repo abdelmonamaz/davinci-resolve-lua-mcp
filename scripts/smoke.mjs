@@ -53,7 +53,7 @@ const TOOL_NAMES = [
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
-  'import_timeline_file',
+  'import_timeline_file', 'add_overlay',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -267,7 +267,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 33 tools', async () => {
+  await check('tools/list has the 34 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -749,13 +749,41 @@ return tl:GetStartTimecode()`);
         expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
         expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
       });
-      await check('delete_timeline_items refuses without confirm, then removes the trimmed item from V1', async () => {
-        const refused = await call('delete_timeline_items', { unique_ids: [appendedItemId] });
+      await check('add_overlay refuses without confirm and surfaces an out-of-range video track', async () => {
+        const refused = await call('add_overlay', { media_unique_id: st.importedClipId, track_index: 1, start_frame: 100000, duration_frames: 24, confirm: false });
         expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
         expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
-        const r = await call('delete_timeline_items', { unique_ids: [appendedItemId], confirm: true });
+        const badTrack = await call('add_overlay', { media_unique_id: st.importedClipId, track_index: 99, start_frame: 100000, duration_frames: 24, confirm: true });
+        expect(badTrack.isError === true, `not refused: ${JSON.stringify(badTrack.data)}`);
+        expect(/does not exist/.test(String(badTrack.data.error)), `error text ${JSON.stringify(badTrack.data.error)}`);
+      });
+      let overlayItemId;
+      await check('add_overlay places the clip on V1 far past existing content, in Screen mode at 70% opacity', async () => {
+        const r = await call('add_overlay', {
+          media_unique_id: st.importedClipId, track_index: 1, start_frame: 100000, duration_frames: 24,
+          composite_mode: 'Screen', opacity: 70, confirm: true,
+        });
         expect(!r.isError, r.data.error ?? r.text);
-        expect(r.data.deleted_count === 1, `deleted_count ${r.data.deleted_count}`);
+        expect(r.data.start === 100000, `start ${r.data.start}`);
+        expect(r.data.end === 100024, `end ${r.data.end}`);
+        expect(r.data.properties.CompositeMode === 5, `CompositeMode ${r.data.properties.CompositeMode}`);
+        expect(r.data.properties.Opacity === 70, `Opacity ${r.data.properties.Opacity}`);
+        overlayItemId = r.data.unique_id;
+        return `${JSON.stringify(r.data.name)} at ${r.data.start}..${r.data.end}, CompositeMode ${r.data.properties.CompositeMode}, Opacity ${r.data.properties.Opacity}`;
+      });
+      await check('add_overlay surfaces an unknown media_unique_id', async () => {
+        const r = await call('add_overlay', { media_unique_id: 'RLB_no_such_media', track_index: 1, start_frame: 100000, duration_frames: 24, confirm: true });
+        expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
+        expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
+      await check('delete_timeline_items refuses without confirm, then removes the trimmed item and the overlay from V1', async () => {
+        const ids = [appendedItemId, overlayItemId];
+        const refused = await call('delete_timeline_items', { unique_ids: ids });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        const r = await call('delete_timeline_items', { unique_ids: ids, confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.deleted_count === 2, `deleted_count ${r.data.deleted_count}`);
         return `removed ${JSON.stringify(r.data.deleted)}`;
       });
       await check('delete_timeline_items surfaces an unknown unique_id', async () => {

@@ -859,13 +859,25 @@ ${setStart}${setEnd}return { ok = true, timeline = tl:GetName(), unique_id = wan
 }
 
 /**
+ * resolve.COMPOSITE_* globals (.pyi line 1909+ declares the names only, as a bare float-typed
+ * TypeAlias with no values). Measured live (docs/api-inventory.md, Phase 4) by reading every
+ * global the .pyi lists: 12 of the 32 resolved to a number on this build, the rest (e.g.
+ * COMPOSITE_COLOR_DODGE, COMPOSITE_SATURATE) returned nil. Only the ones a caller is likely to
+ * want are exposed here; add more by re-running the same probe if a future tool needs one.
+ */
+export const COMPOSITE_MODES = {
+  Normal: 0, Add: 1, Subtract: 2, Multiply: 4, Screen: 5, Overlay: 6,
+  HardLight: 7, SoftLight: 8, Darken: 9, Lighten: 10, Exclusion: 13, Hue: 14,
+} as const;
+export type CompositeModeName = keyof typeof COMPOSITE_MODES;
+
+/**
  * set_clip_properties input, in the TS-side camelCase this file uses internally (the tool's own
  * input is snake_case; server.ts maps one to the other). Limited to the subset of
  * TimelineItemProperties (.pyi line 1348) measured live (docs/api-inventory.md, Phase 4): Transform,
- * Crop and Opacity/CompositeEnabled on a media-backed item. CompositeMode takes a resolve.COMPOSITE_*
- * constant whose numeric values are undocumented, and the Audio, Pitch/Yaw, LensCorrection, Retime
- * and DynamicZoom properties are either unmeasured or (for Audio) did not apply to the video-track
- * item tested, so none of those are exposed here.
+ * Crop, Opacity/CompositeEnabled/CompositeMode on a media-backed item. The Audio, Pitch/Yaw,
+ * LensCorrection, Retime and DynamicZoom properties are either unmeasured or (for Audio) did not
+ * apply to the video-track item tested, so none of those are exposed here.
  */
 export interface ClipPropertyInput {
   transformEnabled?: boolean;
@@ -887,6 +899,7 @@ export interface ClipPropertyInput {
   cropSoftness?: number;
   cropRetain?: boolean;
   compositeEnabled?: boolean;
+  compositeMode?: number;
   opacity?: number;
 }
 
@@ -911,6 +924,7 @@ const CLIP_PROPERTY_KEYS: Record<keyof ClipPropertyInput, string> = {
   cropSoftness: 'CropSoftness',
   cropRetain: 'CropRetain',
   compositeEnabled: 'CompositeEnabled',
+  compositeMode: 'CompositeMode',
   opacity: 'Opacity',
 };
 
@@ -944,6 +958,74 @@ if not item:SetProperties(requested) then
     unique_id = wanted_id, before = before }
 end
 return { ok = true, timeline = tl:GetName(), unique_id = wanted_id, name = item:GetName(), before = before, after = item:GetProperties() or {} }
+`;
+}
+
+/**
+ * add_overlay: MediaPool:AppendToTimeline onto a video track that must already exist (never
+ * AddTrack, unmeasured so far), then TimelineItem:SetStart/SetEnd to move the new item to the
+ * requested range (AppendToTimeline's recordFrame is not used here either, for the same
+ * inconsistent-results reason documented on append_clips) and SetProperties for
+ * CompositeEnabled/CompositeMode/Opacity. SetStart/SetEnd order depends on whether the move is
+ * forward or backward relative to where the item landed, so each bound is only ever asked to grow
+ * past the item's current OTHER bound, never its own just-set value (see docs/api-inventory.md,
+ * Phase 4, for why either order can otherwise return false).
+ */
+export function addOverlaySnippet(
+  mediaUniqueId: string,
+  trackIndex: number,
+  startFrame: number,
+  durationFrames: number,
+  compositeMode: number,
+  opacity: number,
+): string {
+  return `${PRELUDE}${NEED_TIMELINE}local track_index = ${luaInt(trackIndex)}
+local track_count = tl:GetTrackCount("video") or 0
+if track_index > track_count then
+  return { ok = false, error = "video track " .. track_index .. " does not exist: the timeline has " .. track_count .. " video track(s); add one in Resolve first",
+    track_count = track_count }
+end
+local mp = project:GetMediaPool()
+local wanted_id = ${luaString(mediaUniqueId)}
+local function find_item(folder, id)
+  local clips = folder:GetClipList() or {}
+  for i = 1, #clips do
+    if clips[i]:GetUniqueId() == id then return clips[i] end
+  end
+  local subs = folder:GetSubFolderList() or {}
+  for i = 1, #subs do
+    local found = find_item(subs[i], id)
+    if found then return found end
+  end
+  return nil
+end
+local media_item = find_item(mp:GetRootFolder(), wanted_id)
+if not media_item then return { ok = false, error = "media pool item not found by unique_id: " .. wanted_id } end
+local added = mp:AppendToTimeline({ { mediaPoolItem = media_item, trackIndex = track_index } }) or {}
+if #added == 0 then
+  return { ok = false, error = "AppendToTimeline returned no items: check that the media pool item supports video" }
+end
+local item = added[1]
+local new_start, new_end = ${luaNumber(startFrame)}, ${luaNumber(startFrame + durationFrames)}
+local cur_end = item:GetEnd()
+local function move_fail(call, detail)
+  return { ok = false, error = call .. " returned false: " .. detail, unique_id = item:GetUniqueId(),
+    landed_at = { start = item:GetStart(), ["end"] = item:GetEnd() } }
+end
+if new_start >= cur_end then
+  if not item:SetEnd(new_end) then return move_fail("SetEnd", "the requested range is invalid") end
+  if not item:SetStart(new_start) then return move_fail("SetStart", "the requested range is invalid") end
+else
+  if not item:SetStart(new_start) then return move_fail("SetStart", "the requested range is invalid") end
+  if not item:SetEnd(new_end) then return move_fail("SetEnd", "the requested range is invalid") end
+end
+local requested = ${luaClipPropertiesTable({ compositeEnabled: true, compositeMode, opacity })}
+if not item:SetProperties(requested) then
+  return { ok = false, error = "SetProperties returned false after placement", unique_id = item:GetUniqueId(),
+    start = item:GetStart(), ["end"] = item:GetEnd() }
+end
+return { ok = true, timeline = tl:GetName(), track_index = track_index, unique_id = item:GetUniqueId(), name = item:GetName(),
+  start = item:GetStart(), ["end"] = item:GetEnd(), duration = item:GetDuration(), properties = item:GetProperties() or {} }
 `;
 }
 
@@ -1117,6 +1199,8 @@ export function allSnippetSamples(): Record<string, string> {
     duplicateTimeline: duplicateTimelineSnippet('Montage "v2"\n'),
     importTimelineFile: importTimelineFileSnippet('/Users/x/out "dir"/plan.otio', { timelineName: 'Montage "v1"\n', importSourceClips: true, sourceClipsPath: '/Users/x/footage' }, false),
     importTimelineFileDryRun: importTimelineFileSnippet('/tmp/plan.fcpxml', { importSourceClips: false }, true),
+    addOverlay: addOverlaySnippet('id "overlay"\n', 2, 100, 50, COMPOSITE_MODES.Screen, 80),
+    addOverlayForward: addOverlaySnippet('id2', 1, 100000, 24, COMPOSITE_MODES.Add, 100),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),
