@@ -51,7 +51,7 @@ const TOOL_NAMES = [
   'set_current_timeline', 'open_project', 'render_current_timeline', 'get_render_status',
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
-  'delete_timeline_items', 'trim_timeline_item',
+  'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -249,7 +249,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 26 tools', async () => {
+  await check('tools/list has the 27 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -595,6 +595,22 @@ return tl:GetStartTimecode()`);
         expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
         expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
       });
+      await check('set_clip_properties requires at least one property, then sets zoom/crop/opacity on the appended item', async () => {
+        const noProps = await call('set_clip_properties', { unique_id: appendedItemId });
+        expect(noProps.isError === true, `not refused: ${JSON.stringify(noProps.data)}`);
+        expect(/at least one property/.test(String(noProps.data.error)), `error text ${JSON.stringify(noProps.data.error)}`);
+        const r = await call('set_clip_properties', { unique_id: appendedItemId, zoom_x: 50, crop_left: 200, cropping_enabled: true, opacity: 60 });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.after.ZoomX === 50, `ZoomX ${r.data.after.ZoomX}`);
+        expect(r.data.after.CropLeft === 200, `CropLeft ${r.data.after.CropLeft}`);
+        expect(r.data.after.Opacity === 60, `Opacity ${r.data.after.Opacity}`);
+        return `ZoomX ${r.data.before.ZoomX} -> ${r.data.after.ZoomX}, CropLeft ${r.data.before.CropLeft} -> ${r.data.after.CropLeft}, Opacity ${r.data.before.Opacity} -> ${r.data.after.Opacity}`;
+      });
+      await check('set_clip_properties surfaces an unknown unique_id', async () => {
+        const r = await call('set_clip_properties', { unique_id: 'RLB_no_such_item', opacity: 50 });
+        expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
+        expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
       await check('delete_timeline_items refuses without confirm, then removes the trimmed item from V1', async () => {
         const refused = await call('delete_timeline_items', { unique_ids: [appendedItemId] });
         expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
@@ -612,6 +628,7 @@ return tl:GetStartTimecode()`);
     } else if (binCreated) {
       line('SKIP', 'append_clips', `no content on ${SMOKE_TIMELINE}`);
       line('SKIP', 'trim_timeline_item', `no content on ${SMOKE_TIMELINE}`);
+      line('SKIP', 'set_clip_properties', `no content on ${SMOKE_TIMELINE}`);
       line('SKIP', 'delete_timeline_items', `no content on ${SMOKE_TIMELINE}`);
     }
 

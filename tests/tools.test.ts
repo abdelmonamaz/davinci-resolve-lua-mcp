@@ -1,4 +1,4 @@
-// The 26 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 27 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 26 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 27 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -109,7 +109,7 @@ test('tools/list: exactly the 26 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.destructiveHint, false);
     }
     for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items', 'trim_timeline_item']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
-    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips']) {
+    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips', 'set_clip_properties']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
     }
@@ -613,6 +613,40 @@ test('trim_timeline_item requires start_frame or end_frame, refuses without conf
     assert.match(stub.lastCode(), /item:SetStart\(20\)/);
     assert.match(stub.lastCode(), /item:SetEnd\(70\)/);
     assert.ok(stub.lastCode().indexOf('SetStart(20)') < stub.lastCode().indexOf('SetEnd(70)'), 'start is applied before end');
+  } finally {
+    await r.close();
+  }
+});
+
+test('set_clip_properties requires at least one property, maps snake_case to Resolve keys and surfaces a not-found or SetProperties refusal', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'timeline item not found by unique_id: nope' } },
+    { result: { ok: false, error: 'SetProperties returned false: the item may not support one of the requested properties (e.g. a generator item has no Transform/Crop properties on this build)', unique_id: 'c1', before: {} } },
+    { result: { ok: true, timeline: 'TL', unique_id: 'c1', name: 'icon.png', before: { ZoomX: 1, CropLeft: 0 }, after: { ZoomX: 50, CropLeft: 200 } } },
+  );
+  const r = await rig(stub);
+  try {
+    const noProps = await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'c1' } });
+    assert.equal(noProps.isError, true);
+    assert.match(text(noProps), /at least one property/);
+    assert.equal(stub.calls.length, 0, 'validation error never reaches the bridge');
+
+    const missing = await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'nope', opacity: 50 } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /not found by unique_id/);
+
+    const refused = await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'c1', zoom_x: 1000 } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /SetProperties returned false/);
+
+    const ok = structured(
+      await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'c1', zoom_x: 50, crop_left: 200, cropping_enabled: true, flip_x: true } }),
+    );
+    assert.deepEqual(ok['after'], { ZoomX: 50, CropLeft: 200 });
+    assert.match(stub.lastCode(), /ZoomX = 50/);
+    assert.match(stub.lastCode(), /CropLeft = 200/);
+    assert.match(stub.lastCode(), /CroppingEnabled = true/);
+    assert.match(stub.lastCode(), /FlipX = true/);
   } finally {
     await r.close();
   }

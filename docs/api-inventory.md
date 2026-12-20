@@ -239,3 +239,23 @@ importé-puis-ajouté : la recherche par `unique_id` à travers toutes les piste
 (vidéo, audio, sous-titre) retrouve l'item, la suppression renvoie `true` et l'item disparaît bien de
 `get_timeline_items` ensuite ; un `unique_id` inconnu renvoie une erreur claire plutôt qu'un
 `DeleteClips({})` silencieux.
+
+## Phase 4 (set_clip_properties) : `TimelineItem:SetProperties`/`GetProperties`
+
+**Mesuré en direct** sur le même item lié à un media (`icon.png` ajouté par `append_clips`) et sur un
+item générateur (`Solid Color`) : `SetProperties`/`GetProperties` (pyi:3058/3061,
+`TimelineItemProperties` pyi:1348) **ne fonctionnent pas sur un item générateur** — `GetProperties()`
+y renvoie `{}` et `SetProperties` y renvoie `false`, quelles que soient les clés envoyées. Sur l'item
+lié à un media, `Pan`/`ZoomX`/`CroppingEnabled`/`CropLeft`/`Opacity`/`CompositeEnabled`/
+`RotationAngle`/`FlipX` ont tous été **mesurés fonctionnels**, individuellement et combinés dans un
+même appel ; une valeur hors plage (`ZoomX = 500`, documenté 0.0–100.0) est **silencieusement
+ramenée à la borne** (`100`) plutôt que refusée. Fait notable et contraire à l'intuition : la valeur
+par défaut mesurée de `ZoomX`/`ZoomY` est `1` (pas `100`, qui serait un zoom x100) — le `.pyi` donne
+la plage mais pas la valeur neutre. Les clés `Audio*` (`AudioVolume`, `AudioVolumeEnabled`, etc.)
+**n'apparaissent même pas** dans le dict retourné par `GetProperties()` pour un item ajouté sur une
+piste vidéo seule (probablement parce que l'audio du clip source n'a pas été lié à un item sur une
+piste audio) ; `SetProperties` avec une clé `Audio*` ou une clé totalement inconnue renvoie `false`
+sans jamais lever d'exception Lua. En conséquence `set_clip_properties` n'expose que le sous-ensemble
+mesuré (Transform, Crop, Opacity/CompositeEnabled) et pas `CompositeMode` (une constante
+`resolve.COMPOSITE_*` dont les valeurs numériques ne sont pas documentées), `Audio*`, `Pitch`/`Yaw`,
+`LensCorrection`, `RetimeAndScaling`/`DynamicZoom` (non mesurés ou non applicables ici).

@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 26 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 27 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -15,6 +15,7 @@ import {
   appendClipsSnippet,
   backupProjectSnippet,
   captureFrameSnippet,
+  type ClipPropertyInput,
   createBinSnippet,
   createTimelineSnippet,
   deleteMarkersSnippet,
@@ -29,6 +30,7 @@ import {
   projectInfoSnippet,
   renderSnippet,
   renderStatusSnippet,
+  setClipPropertiesSnippet,
   setCurrentTimelineSnippet,
   statusSnippet,
   timelineItemsSnippet,
@@ -69,6 +71,7 @@ export const TOOL_NAMES = [
   'append_clips',
   'delete_timeline_items',
   'trim_timeline_item',
+  'set_clip_properties',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -82,9 +85,9 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again.`;
 
 export type ToolResult = CallToolResult;
 
@@ -969,6 +972,75 @@ export function createServer(deps: ServerDeps): McpServer {
         if (start_frame === undefined && end_frame === undefined) return fail('start_frame or end_frame (or both) must be given');
         if (!confirm) return fail(`refused: trimming timeline item ${JSON.stringify(unique_id)} needs confirm=true; ask the user, then call again with confirm=true`, { unique_id });
         const r = await runSnippet(trimTimelineItemSnippet(unique_id, start_frame, end_frame));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 27. set_clip_properties -----------------------------------------------------------------------
+  server.registerTool(
+    'set_clip_properties',
+    {
+      title: 'Set timeline item properties',
+      description:
+        "Sets one or more Transform, Crop or Opacity/CompositeEnabled properties of a timeline item (TimelineItem:SetProperties), found by unique_id (from get_timeline_items) across every video, audio and subtitle track, and returns the properties before and after. Only this measured-working subset is exposed; not every TimelineItemProperties key (colour composite modes, audio, lens correction, retiming) is covered. Does not work on generator items. Not gated by confirm: every value is reported back and reversible by calling again.",
+      inputSchema: z.object({
+        unique_id: z.string().min(1).max(200).describe('TimelineItem unique_id to change, from get_timeline_items.'),
+        transform_enabled: z.boolean().optional().describe('Enable/disable the Transform filter section.'),
+        pan: z.number().optional().describe('Horizontal position, -4*width to 4*width.'),
+        tilt: z.number().optional().describe('Vertical position, -4*height to 4*height.'),
+        zoom_x: z.number().optional().describe('Horizontal zoom, 0.0 to 100.0 per Blackmagic\'s docs; measured default is 1.0 (no zoom) and Resolve clamps a larger value rather than refusing it.'),
+        zoom_y: z.number().optional().describe('Vertical zoom, 0.0 to 100.0 per Blackmagic\'s docs; measured default is 1.0 (no zoom).'),
+        zoom_gang: z.boolean().optional().describe('Gang zoom_x and zoom_y together.'),
+        rotation_angle: z.number().optional().describe('Rotation in degrees, -360.0 to 360.0.'),
+        anchor_point_x: z.number().optional().describe('Rotation/zoom pivot, horizontal, -4*width to 4*width.'),
+        anchor_point_y: z.number().optional().describe('Rotation/zoom pivot, vertical, -4*height to 4*height.'),
+        flip_x: z.boolean().optional().describe('Flip horizontally.'),
+        flip_y: z.boolean().optional().describe('Flip vertically.'),
+        cropping_enabled: z.boolean().optional().describe('Enable/disable the Cropping filter section.'),
+        crop_left: z.number().optional().describe('Pixels cropped from the left, 0.0 to the frame width.'),
+        crop_right: z.number().optional().describe('Pixels cropped from the right, 0.0 to the frame width.'),
+        crop_top: z.number().optional().describe('Pixels cropped from the top, 0.0 to the frame height.'),
+        crop_bottom: z.number().optional().describe('Pixels cropped from the bottom, 0.0 to the frame height.'),
+        crop_softness: z.number().optional().describe('Crop edge softness, -100.0 to 100.0.'),
+        crop_retain: z.boolean().optional().describe('Retain image position when cropping.'),
+        composite_enabled: z.boolean().optional().describe('Enable/disable the Composite filter section.'),
+        opacity: z.number().optional().describe('0.0 to 100.0.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        unique_id: z.string(),
+        name: z.string().optional(),
+        before: anyRecord.optional(),
+        after: anyRecord.optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (args) =>
+      guard('set_clip_properties', async () => {
+        const { unique_id, ...rest } = args;
+        const properties: ClipPropertyInput = {};
+        if (rest.transform_enabled !== undefined) properties.transformEnabled = rest.transform_enabled;
+        if (rest.pan !== undefined) properties.pan = rest.pan;
+        if (rest.tilt !== undefined) properties.tilt = rest.tilt;
+        if (rest.zoom_x !== undefined) properties.zoomX = rest.zoom_x;
+        if (rest.zoom_y !== undefined) properties.zoomY = rest.zoom_y;
+        if (rest.zoom_gang !== undefined) properties.zoomGang = rest.zoom_gang;
+        if (rest.rotation_angle !== undefined) properties.rotationAngle = rest.rotation_angle;
+        if (rest.anchor_point_x !== undefined) properties.anchorPointX = rest.anchor_point_x;
+        if (rest.anchor_point_y !== undefined) properties.anchorPointY = rest.anchor_point_y;
+        if (rest.flip_x !== undefined) properties.flipX = rest.flip_x;
+        if (rest.flip_y !== undefined) properties.flipY = rest.flip_y;
+        if (rest.cropping_enabled !== undefined) properties.croppingEnabled = rest.cropping_enabled;
+        if (rest.crop_left !== undefined) properties.cropLeft = rest.crop_left;
+        if (rest.crop_right !== undefined) properties.cropRight = rest.crop_right;
+        if (rest.crop_top !== undefined) properties.cropTop = rest.crop_top;
+        if (rest.crop_bottom !== undefined) properties.cropBottom = rest.crop_bottom;
+        if (rest.crop_softness !== undefined) properties.cropSoftness = rest.crop_softness;
+        if (rest.crop_retain !== undefined) properties.cropRetain = rest.crop_retain;
+        if (rest.composite_enabled !== undefined) properties.compositeEnabled = rest.composite_enabled;
+        if (rest.opacity !== undefined) properties.opacity = rest.opacity;
+        if (Object.keys(properties).length === 0) return fail('at least one property must be given');
+        const r = await runSnippet(setClipPropertiesSnippet(unique_id, properties));
         return 'result' in r ? r.result : ok(r.data);
       }),
   );

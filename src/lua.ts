@@ -713,6 +713,95 @@ ${setStart}${setEnd}return { ok = true, timeline = tl:GetName(), unique_id = wan
 }
 
 /**
+ * set_clip_properties input, in the TS-side camelCase this file uses internally (the tool's own
+ * input is snake_case; server.ts maps one to the other). Limited to the subset of
+ * TimelineItemProperties (.pyi line 1348) measured live (docs/api-inventory.md, Phase 4): Transform,
+ * Crop and Opacity/CompositeEnabled on a media-backed item. CompositeMode takes a resolve.COMPOSITE_*
+ * constant whose numeric values are undocumented, and the Audio, Pitch/Yaw, LensCorrection, Retime
+ * and DynamicZoom properties are either unmeasured or (for Audio) did not apply to the video-track
+ * item tested, so none of those are exposed here.
+ */
+export interface ClipPropertyInput {
+  transformEnabled?: boolean;
+  pan?: number;
+  tilt?: number;
+  zoomX?: number;
+  zoomY?: number;
+  zoomGang?: boolean;
+  rotationAngle?: number;
+  anchorPointX?: number;
+  anchorPointY?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  croppingEnabled?: boolean;
+  cropLeft?: number;
+  cropRight?: number;
+  cropTop?: number;
+  cropBottom?: number;
+  cropSoftness?: number;
+  cropRetain?: boolean;
+  compositeEnabled?: boolean;
+  opacity?: number;
+}
+
+/** ClipPropertyInput key -> the TimelineItemProperties key Resolve expects. */
+const CLIP_PROPERTY_KEYS: Record<keyof ClipPropertyInput, string> = {
+  transformEnabled: 'TransformEnabled',
+  pan: 'Pan',
+  tilt: 'Tilt',
+  zoomX: 'ZoomX',
+  zoomY: 'ZoomY',
+  zoomGang: 'ZoomGang',
+  rotationAngle: 'RotationAngle',
+  anchorPointX: 'AnchorPointX',
+  anchorPointY: 'AnchorPointY',
+  flipX: 'FlipX',
+  flipY: 'FlipY',
+  croppingEnabled: 'CroppingEnabled',
+  cropLeft: 'CropLeft',
+  cropRight: 'CropRight',
+  cropTop: 'CropTop',
+  cropBottom: 'CropBottom',
+  cropSoftness: 'CropSoftness',
+  cropRetain: 'CropRetain',
+  compositeEnabled: 'CompositeEnabled',
+  opacity: 'Opacity',
+};
+
+/** `{ ZoomX = 50.0, CroppingEnabled = true, ... }` for every defined key of `properties`. */
+function luaClipPropertiesTable(properties: ClipPropertyInput): string {
+  const parts: string[] = [];
+  for (const key of Object.keys(CLIP_PROPERTY_KEYS) as (keyof ClipPropertyInput)[]) {
+    const value = properties[key];
+    if (value === undefined) continue;
+    parts.push(`${CLIP_PROPERTY_KEYS[key]} = ${typeof value === 'boolean' ? luaBool(value) : luaNumber(value)}`);
+  }
+  return `{ ${parts.join(', ')} }`;
+}
+
+/**
+ * set_clip_properties: TimelineItem:SetProperties/GetProperties, found by unique_id across every
+ * track. Measured live (docs/api-inventory.md, Phase 4): works on a media-backed item but not on a
+ * generator item (GetProperties() returned {} and SetProperties returned false there); Resolve
+ * clamps an out-of-range numeric value silently (ZoomX 500 became 100) rather than refusing;
+ * SetProperties returns false (never throws) for an unsupported or unrecognised key, e.g. Audio*
+ * keys on a video-only item.
+ */
+export function setClipPropertiesSnippet(uniqueId: string, properties: ClipPropertyInput): string {
+  return `${PRELUDE}${NEED_TIMELINE}local wanted_id = ${luaString(uniqueId)}
+${FIND_TIMELINE_ITEM}local item = find_timeline_item(wanted_id)
+if not item then return { ok = false, error = "timeline item not found by unique_id: " .. wanted_id } end
+local before = item:GetProperties() or {}
+local requested = ${luaClipPropertiesTable(properties)}
+if not item:SetProperties(requested) then
+  return { ok = false, error = "SetProperties returned false: the item may not support one of the requested properties (e.g. a generator item has no Transform/Crop properties on this build)",
+    unique_id = wanted_id, before = before }
+end
+return { ok = true, timeline = tl:GetName(), unique_id = wanted_id, name = item:GetName(), before = before, after = item:GetProperties() or {} }
+`;
+}
+
+/**
  * delete_timeline_items: Timeline:DeleteClips(timelineItems, rippleDelete) on items found by
  * unique_id across every track of every type (video, audio, subtitle), since a caller gives only
  * the id and not which track it lives on.
@@ -787,6 +876,8 @@ export function allSnippetSamples(): Record<string, string> {
     appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),
     trimTimelineItemStart: trimTimelineItemSnippet('id "1"', 90010, undefined),
     trimTimelineItemBoth: trimTimelineItemSnippet('id2', 90010, 90099),
+    setClipProperties: setClipPropertiesSnippet('id "1"', { zoomX: 50, pan: 100, croppingEnabled: true, cropLeft: 200, flipX: true, opacity: 40 }),
+    setClipPropertiesSingle: setClipPropertiesSnippet('id2', { rotationAngle: 15 }),
     deleteTimelineItems: deleteTimelineItemsSnippet(['id "1"', 'id2'], false),
     deleteTimelineItemsRipple: deleteTimelineItemsSnippet(['id1'], true),
   };
