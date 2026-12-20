@@ -55,6 +55,7 @@ const TOOL_NAMES = [
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
   'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
+  'add_title',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -268,7 +269,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 42 tools', async () => {
+  await check('tools/list has the 43 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -798,6 +799,7 @@ return tl:GetStartTimecode()`);
         expect(/does not exist/.test(String(badTrack.data.error)), `error text ${JSON.stringify(badTrack.data.error)}`);
       });
       let overlayItemId;
+      let titleItemId;
       await check('add_overlay places the clip on V1 far past existing content, in Screen mode at 70% opacity', async () => {
         const r = await call('add_overlay', {
           media_unique_id: st.importedClipId, track_index: 1, start_frame: 100000, duration_frames: 24,
@@ -889,14 +891,37 @@ return tl:GetStartTimecode()`);
         expect(JSON.stringify(r.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(r.data.changed)}`);
       });
 
-      await check('delete_timeline_items refuses without confirm, then removes the trimmed item and the overlay from V1', async () => {
-        const ids = [appendedItemId, overlayItemId];
+      await check('add_title refuses without confirm, then ripple-inserts a Fusion title at the timeline start', async () => {
+        const info = await call('get_project_info');
+        expect(!info.isError, info.data.error ?? info.text);
+        const startTc = info.data.current_timeline.start_timecode;
+        const refused = await call('add_title', { text: 'RLB smoke title', timecode: startTc });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        const r = await call('add_title', {
+          text: 'RLB smoke title',
+          timecode: startTc,
+          style: 'Text+',
+          font: 'Arial',
+          color: { r: 1, g: 1, b: 1 },
+          size: 0.1,
+          duration_s: 1,
+          confirm: true,
+        });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.name === 'Text+', `name ${JSON.stringify(r.data.name)}`);
+        titleItemId = r.data.unique_id;
+        return `inserted at ${startTc}, unique_id ${r.data.unique_id}, duration ${r.data.duration}`;
+      });
+
+      await check('delete_timeline_items refuses without confirm, then removes the trimmed item, the overlay and the title from V1', async () => {
+        const ids = [appendedItemId, overlayItemId, titleItemId];
         const refused = await call('delete_timeline_items', { unique_ids: ids });
         expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
         expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
         const r = await call('delete_timeline_items', { unique_ids: ids, confirm: true });
         expect(!r.isError, r.data.error ?? r.text);
-        expect(r.data.deleted_count === 2, `deleted_count ${r.data.deleted_count}`);
+        expect(r.data.deleted_count === 3, `deleted_count ${r.data.deleted_count}`);
         return `removed ${JSON.stringify(r.data.deleted)}`;
       });
       await check('delete_timeline_items surfaces an unknown unique_id', async () => {

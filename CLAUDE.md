@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 42-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 43-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -69,16 +69,21 @@ Not negotiable without the user's say-so.
   Resolve limit, so it moves again if a future fix needs more room).
 - The same discipline applies to the files that grow with every new tool: `tests/check_server.sh`
   fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, `src/lua/color.ts`
-  exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300, or
-  `tests/tools.test.ts` exceeds 1300 (current sizes as of the 42-tool mark, after the Phase 5
-  split: 1365 / 1297 / 222 / 278 / 100 / 1256). These are navigability caps, not a language or
-  tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5 color-grading
-  tools did: the Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported
-  so every other caller still imports from that one file; the tool registrations into
-  `src/serverColor.ts`'s `registerColorTools(server, deps)`, called once from `createServer`; the
-  shared `ok`/`fail`/`asList`/`anyRecord`/... helpers both need into `src/serverSupport.ts`, so
-  `server.ts` and `serverColor.ts` both import them with no circular dependency between the two
-  tool-registration files), never to just raise the number. `tests/check_server.sh`'s grep gates
+  exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
+  `src/lua/titles.ts` or `src/serverTitles.ts` exceeds 300, `tests/tools.test.ts` exceeds 1300, or
+  `tests/toolsTitles.test.ts` exceeds 400 (current sizes as of the 43-tool mark: 1370 / 1302 / 222 /
+  278 / 100 / 97 / 56 / 1182 / 96). These are navigability caps, not a language or tooling limit:
+  hitting one is a prompt to split the file by domain (as the Phase 5 color-grading tools did: the
+  Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported so every other
+  caller still imports from that one file; the tool registrations into `src/serverColor.ts`'s
+  `registerColorTools(server, deps)`, called once from `createServer`; the shared
+  `ok`/`fail`/`asList`/`anyRecord`/... helpers both need into `src/serverSupport.ts`, so `server.ts`
+  and `serverColor.ts` both import them with no circular dependency between the two
+  tool-registration files; Phase 6 followed the same pattern from the start, `src/lua/titles.ts` +
+  `src/serverTitles.ts` + `tests/toolsTitles.test.ts`, and also pulled the test rig
+  (`StubBridge`/`rig()`/`structured()`/`text()`, until then duplicated inside `tests/tools.test.ts`)
+  out into `tests/helpers/rig.ts` so a new tool's test file is not forced to redefine it), never to
+  just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
   `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
 - Responses are capped and list tools paginate (`offset` + `limit`): every save re-exports the
@@ -216,7 +221,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 42 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 43 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

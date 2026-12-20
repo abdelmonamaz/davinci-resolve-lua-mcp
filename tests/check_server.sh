@@ -56,7 +56,10 @@ check_cap "$D/server.ts" 1500
 check_cap "$D/lua/color.ts" 400
 check_cap "$D/serverColor.ts" 500
 check_cap "$D/serverSupport.ts" 300
+check_cap "$D/lua/titles.ts" 300
+check_cap "$D/serverTitles.ts" 300
 check_cap "$R/tests/tools.test.ts" 1300
+check_cap "$R/tests/toolsTitles.test.ts" 400
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi
 exit "$fail"

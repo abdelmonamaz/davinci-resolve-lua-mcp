@@ -53,7 +53,7 @@ plusieurs phases :
 |---|---|---|---|
 | Q1 | `ExportCurrentFrameAsStill` fonctionne-t-il depuis le pont ? | **mesuré : oui** | `project:ExportCurrentFrameAsStill(path)` → `true`, fichier PNG réellement écrit (6 232 017 octets sur un plan "Solid Color" plein cadre 4K), lu ensuite par Node (`existsSync`/`statSync`) à l'extérieur de Resolve. Testé en `.png` uniquement ; `.jpg`/`.tif` non essayés. Le fichier atterrit bien dans `workspace_root` si le chemin donné y pointe (le chemin n'a pas besoin d'être dans l'état du pont) |
 | Q2 | `ImportTimelineFromFile` en `.otio` conserve-t-il fondus, pistes multiples, overlays, sourdine ? | **partiellement mesuré** | Un aller-retour réel (`Timeline:Export` → `MediaPool:ImportTimelineFromFile` du même fichier) sur une timeline à 2 plans simples (même clip, deux plages source, un seul track vidéo) conserve exactement la structure : 2 items de type `video` avant et après, aucune perte. **La richesse (transition, overlay sur V2, fondu) reste non mesurée** : la tentative de construire une Cross Dissolve (`TimelineItem:AddTransition`) a échoué silencieusement (`nil`, pas d'erreur — probablement faute de marge source : les deux plans utilisaient des plages contiguës sans recouvrement pour la transition) et l'ajout d'un plan sur V2 via `AppendToTimeline(..., recordFrame=...)` a aussi échoué silencieusement ; les deux sont à corriger côté script de test (valeurs de `recordFrame`/marge de montage), pas forcément une limite de Resolve ou de l'OTIO. `TimelineItem:SetFades` (ci-dessus) réduit l'enjeu pour les fondus simples : ils n'ont plus besoin de dépendre de la réponse à Q2 |
-| Q3 | Les compositions Fusion sont-elles modifiables par script ? | **mesuré : oui, sur un vrai clip vidéo** | `TimelineItem:AddFusionComp()` renvoie `nil` sur un clip "Solid Color" (type `generator`) mais un objet `userdata` réel sur un clip de type `video` (le clip déjà présent dans le projet, apposé sur une timeline neuve via `AppendToTimeline`) : `fusion_comp_ok=true`, `fusion_comp_present=true`, `fusion_comp_type="userdata"`. Donc **le `nil` initial était spécifique aux générateurs, pas une restriction Free/bac à sable**. Reste non mesuré : piloter le comp plus loin (`comp:AddTool`, images clés) — hors du `.pyi` de ce projet, sur l'API Fusion elle-même (non couverte par `scripting_api_docs`). `TimelineItem:SmartReframe()` a aussi été essayé sur ce même clip réel : l'appel ne lève pas d'erreur mais renvoie `false` (pas de reframe effectué) sans avoir d'abord mis `timelineInputResMismatchBehavior = "scaleToCrop"` comme sa docstring l'exige — à refaire avec ce réglage avant de conclure |
+| Q3 | Les compositions Fusion sont-elles modifiables par script ? | **mesuré : oui, y compris le vrai scripting Fusion (`comp:AddTool`, `comp:GetToolList`, `tool:SetInput`/`GetInput`) depuis l'hôte Scripts-menu** | `TimelineItem:AddFusionComp()` renvoie `nil` sur un clip "Solid Color" (type `generator`) mais un objet `userdata` réel sur un clip de type `video`. `Timeline:InsertFusionCompositionIntoTimeline()` (trouvé dans le `.pyi`, absent du plan) crée un item "Fusion Composition" vide directement, sans média : son comp (`GetFusionCompByIndex(1)`) répond avec succès à `comp:GetAttrs()`, `comp:AddTool("Background")` et `comp:GetToolList()` — **le scripting Fusion côté composition, que ce fichier qualifiait de "hors périmètre, non mesuré", fonctionne en fait depuis le pont**, ce qui change largement la Phase 6 : les titres/transitions Fusion ne sont pas limités aux modèles `.setting` prêts, voir la section Phase 6 ci-dessous pour le détail (texte, police, couleur, mais pas encore les images clés/`BezierSpline`, non mesurées). `TimelineItem:SmartReframe()` a aussi été essayé sur un clip vidéo réel : l'appel ne lève pas d'erreur mais renvoie `false` (pas de reframe effectué) sans avoir d'abord mis `timelineInputResMismatchBehavior = "scaleToCrop"` comme sa docstring l'exige — à refaire avec ce réglage avant de conclure |
 | Q4 | L'option Output Blanking est-elle accessible par une clé de réglage de la timeline ? | **mesuré : non — mais mieux, une méthode dédiée existe** | Aucune des 159 clés de `project:GetSettings()` ni des 159 clés de `timeline:GetSettings()` ne contient "blank", "pillar" ou "letterbox". En fait Output Blanking est une méthode par clip : `TimelineItem:SetOutputBlanking`/`GetOutputBlanking` (voir "Corrections" ci-dessus) |
 | Q5 | Existe-t-il une clé de volume audio par clip ? | **mesuré (dans le `.pyi`) : oui** | `TimelineItemProperties.AudioVolume: float` (-100.0 à 30.0 dB) et `AudioVolumeEnabled: bool` (pyi:1408-1411), réglables via `SetProperties`. Le repli Phase 7 (musique pré-mixée uniquement par `[B]`) n'est plus la seule option : un outil `set_clip_audio` dans [A] peut régler le niveau directement |
 | Q6 | Quelles clés de propriété existent vraiment dans `SetProperty` (désormais `SetProperties`) pour cette version ? | **mesuré (dans le `.pyi`) : liste complète** | `TimelineItemProperties` (pyi:1348-1445) : `TransformEnabled`, `Pan`, `Tilt`, `ZoomX`, `ZoomY`, `ZoomGang`, `RotationAngle`, `AnchorPointX/Y`, `Pitch`, `Yaw`, `FlipX/Y`, `CroppingEnabled`, `CropLeft/Right/Top/Bottom`, `CropSoftness`, `CropRetain`, `DynamicZoomEnabled`, `DynamicZoomEase`, `CompositeEnabled`, `CompositeMode`, `Opacity`, `LensCorrectionEnabled`, `Distortion`, `RetimeAndScalingEnabled`, `RetimeProcess`, `MotionEstimation`, `Scaling`, `ResizeFilter`, `AudioVolumeEnabled`, `AudioVolume`, `AudioPanEnabled`, `AudioPan`, `AudioPitchEnabled`, `AudioPitchSemiTones/Cents`, `AudioVoiceIsolationEnabled/Amount`, `AudioDialogueLeveler*` (5 clés), `TransitionType/Category/Duration/Alignment` (lecture/écriture partielle, voir leurs docstrings individuelles pour ce qui est en lecture seule) |
@@ -132,7 +132,8 @@ projet.
 |---|---|---|
 | `TimelineItem:AddFusionComp` | `def AddFusionComp(self) -> FusionComp` (pyi:3010) | **mesuré : renvoie `nil` sur un clip générateur**, voir Q3 |
 | `TimelineItem:ImportFusionComp` / `GetFusionCompByIndex` | `def ImportFusionComp(self, path: str) -> FusionComp` / `def GetFusionCompByIndex(self, compIndex: int) -> FusionComp \| None` (pyi:3097/3004) | existe, non mesuré |
-| `FusionComp` (classe) | `class FusionComp: ...` (pyi:3834) — **aucune méthode documentée dans ce `.pyi`** | l'API Fusion elle-même (`comp:AddTool`, `tool:SetInput`...) est hors du périmètre de ce fichier et de `scripting_api_docs` |
+| `Timeline:InsertFusionCompositionIntoTimeline` | `def InsertFusionCompositionIntoTimeline(self) -> TimelineItem` (pyi:2890) | **mesuré fonctionnel** : crée un item "Fusion Composition" vide (pas de média requis), voir Q3 |
+| `FusionComp` (classe) | `class FusionComp: ...` (pyi:3834) — **aucune méthode documentée dans ce `.pyi`** (normal : c'est l'API Fusion elle-même, un autre produit que l'API de scripting Resolve) | **mesuré fonctionnel malgré tout** : `comp:GetAttrs()`, `comp:AddTool(name)`, `comp:GetToolList()` répondent tous depuis l'hôte Scripts-menu ; `tool:GetAttrs().TOOLS_RegID`/`TOOLS_Name` et `tool:SetInput(key, value)`/`GetInput(key)` aussi (voir Phase 6 ci-dessous) |
 
 ### Titres et générateurs
 
@@ -140,7 +141,7 @@ projet.
 |---|---|---|
 | `Timeline:InsertGeneratorIntoTimeline` | `def InsertGeneratorIntoTimeline(self, generatorName: str) -> TimelineItem` (pyi:2884) | **mesuré fonctionnel** avec `"Solid Color"` (type `generator`, pas de média requis) |
 | `Timeline:InsertFusionGeneratorIntoTimeline` | `def InsertFusionGeneratorIntoTimeline(self, generatorName: str) -> TimelineItem` (pyi:2887) | existe, non mesuré |
-| `Timeline:InsertTitleIntoTimeline` / `InsertFusionTitleIntoTimeline` | `def InsertTitleIntoTimeline(self, titleName: str) -> TimelineItem` / `def InsertFusionTitleIntoTimeline(self, titleName: str) -> TimelineItem` (pyi:2896/2899) | existe, non mesuré ; noms de titres acceptés inconnus (pas de liste dans le README) |
+| `Timeline:InsertTitleIntoTimeline` / `InsertFusionTitleIntoTimeline` | `def InsertTitleIntoTimeline(self, titleName: str) -> TimelineItem` / `def InsertFusionTitleIntoTimeline(self, titleName: str) -> TimelineItem` (pyi:2896/2899) | **mesuré** : pas de liste documentée (ni `.pyi`, ni README), sondé empiriquement avec les noms visibles dans le bac Titres de l'interface. Voir Phase 6 ci-dessous pour le détail par nom |
 
 ### Sous-titres
 
@@ -511,3 +512,78 @@ les deux leur plafond de lignes une fois ces sept outils ajoutés en place.
 **Mesuré en direct (suite complète de `bridge-smoke`)** : les sept outils (`list_luts`, `apply_lut`,
 `apply_cdl`, `apply_look`, `copy_grade`, `manage_grade_versions`, `reset_grades`) ont tous été
 exercés avec succès sur `"New Project 1"` (73 vérifications passées, 0 échec).
+
+## Phase 6 (add_title) — titres Fusion
+
+Mesures live (`.out/probe_titles.mjs`, `.out/probe_text.mjs`, `.out/probe_title_insert.mjs`,
+`.out/probe_title_track.mjs`, `.out/probe_title_styles.mjs`, tous jetables/`.gitignore`, sur
+`"New Project 1"`), qui corrigent une hypothèse implicite du plan (§Phase 6 : « titre... à un
+timecode et pour une durée donnés » — qui se lit comme un placement non destructif en overlay ; ce
+n'en est pas un, voir ci-dessous) :
+
+- **Noms de titre acceptés** (aucune liste dans le `.pyi` ni le README ; sondés avec les noms
+  visibles dans le bac Titres de l'interface) : `InsertTitleIntoTimeline` et
+  `InsertFusionTitleIntoTimeline` acceptent tous deux `"Text"` et `"Scroll"` ; `"Lower 3rd"` et
+  `"Standard"` renvoient `nil` sur les deux (absents de ce bac sur cette installation).
+  `InsertFusionTitleIntoTimeline` accepte en plus `"Text+"` (que la version non-Fusion refuse).
+- **Structure interne du comp selon le style** (`comp:GetToolList()`, `tool:GetAttrs().TOOLS_RegID`) :
+  - `"Text+"` : un seul outil `TOOLS_RegID == "TextPlus"` (nommé `Template` dans le comp), dont
+    l'entrée `StyledText` se lit/s'écrit par un simple `SetInput`/`GetInput` (texte par défaut :
+    `"Custom Title"`). `Font`, `Size`, `Red1`/`Green1`/`Blue1` acceptent aussi `SetInput` sans
+    erreur.
+  - `"Scroll"` : **deux** outils `TextPlus` imbriqués dans un `GroupOperator` (probablement deux
+    lignes de défilement) ; `add_title` n'en règle que le premier trouvé par `pairs()`, la seconde
+    ligne reste au texte par défaut — limitation connue, pas un bug.
+  - `"Text"` : pas de `TextPlus` du tout — un groupe `Text3D` complet (`LUTBezier`, `LUTLookup`,
+    `LightSpot`, `Merge3D`, `Renderer3D`...) sans entrée de texte simple à régler ; `add_title`
+    n'offre donc pas ce style.
+- **Sémantique de l'insertion, mesurée et plus restrictive que ce que le plan laisse penser** :
+  `InsertFusionTitleIntoTimeline` effectue un **INSERT avec répercussion (ripple)** à la position
+  courante du curseur (`Timeline:GetCurrentTimecode`/`SetCurrentTimecode`), **toujours sur la piste
+  vidéo 1**, quel que soit le nombre de pistes vidéo existantes (testé avec 2 pistes : l'item
+  atterrit quand même sur V1, jamais V2) et qu'elle soit verrouillée ou non (`SetTrackLock("video",
+  1, true)` fait juste renvoyer `nil` à l'insertion au lieu de rediriger vers une autre piste — pas
+  de redirection, pas d'erreur non plus). **Il n'existe aucune méthode dans ce `.pyi` pour choisir
+  la piste cible** (pas de `SetCurrentVideoTrack`/`SelectTrack`). Concrètement : insérer un titre
+  scinde en deux le clip qui couvre le timecode visé et repousse tout ce qui vient après d'exactement
+  la durée du titre (mesuré : un clip de 99 images scindé à l'image 50 donne 50 + 125 (titre) + 49 =
+  224 images, la somme est préservée). `SetCurrentTimecode` avec un timecode antérieur au début de
+  la timeline (par défaut `01:00:00:00`, donc p. ex. `00:00:00:50`) renvoie `false` sans bouger le
+  curseur — à toujours vérifier avant l'insertion.
+  **Conséquence directe pour `add_title`** : `timecode` est un paramètre obligatoire (pas de valeur
+  par défaut « ajouter à la fin », qui aurait demandé de convertir une image absolue en chaîne
+  timecode — non fait faute d'API de conversion trouvée) et le tool décrit explicitement ce
+  comportement comme un INSERT avec répercussion, jamais comme un overlay sûr.
+  Durée par défaut mesurée : 125 images à 25 fps (5 s), la durée par défaut des titres de Resolve ;
+  `duration_s`, quand fourni, ne fait que raccourcir/allonger la fin de l'item via `tl:GetSettings().timelineFrameRate`
+  (mesuré vivant : `duration_s=1` à 25 fps a donné exactement 25 images).
+- **Propriétés de positionnement d'un item titre** : `TimelineItem:SetProperties({Pan=..., Tilt=...})`
+  fonctionne identiquement sur un item titre/générateur que sur un clip vidéo (généralise la mesure
+  Q6, qui ne portait que sur de la vidéo) — pas encore exposé par `add_title` (v1 se limite au
+  texte/police/couleur/taille/durée ; le positionnement à l'écran reste une amélioration future).
+
+**Garde confirm** : `add_title` requiert `confirm=true` — contrairement aux outils de couleur de la
+Phase 5, ce n'est pas une simple écrasement d'un même emplacement réversible : l'insertion scinde un
+clip et repousse tout ce qui suit sur la piste vidéo 1.
+
+**Découpage de fichiers (discipline CLAUDE.md)**, dès le départ cette fois plutôt qu'après avoir
+dépassé le plafond : la fonction Lua vit dans `src/lua/titles.ts` (ré-exportée par `lua.ts`) et
+l'outil dans `src/serverTitles.ts` (`registerTitleTools`, appelé une fois depuis `createServer`
+juste après `registerColorTools`) ; les tests dans `tests/toolsTitles.test.ts` plutôt que dans
+`tests/tools.test.ts` (dont la marge sous son plafond de 1300 lignes était redevenue étroite après
+la Phase 5) ; `StubBridge`/`rig()`/`structured()`/`text()`, jusque-là dupliqués dans ce seul fichier,
+ont été extraits dans `tests/helpers/rig.ts` pour que ce nouveau fichier de test n'ait pas à les
+recopier.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `add_title` refuse sans confirm, puis insère
+un titre `"Text+"` à `01:00:00:00` (début de la timeline, lu via `get_project_info`) avec police,
+couleur et taille, tronqué à `duration_s=1`, soit exactement 25 images à 25 fps — toutes les
+mesures ci-dessus confirmées par ce run (74 vérifications passées, 0 échec).
+
+**Hors périmètre de cette implémentation, restant pour une session future** : les images clés
+Fusion (`BezierSpline`, pour des transitions animées — §Phase 6 du plan, `add_fusion_transition`)
+ne sont pas mesurées ; le positionnement à l'écran d'un titre via `Pan`/`Tilt`/`Center` du `TextPlus`
+n'est pas exposé ; `add_logo`, `add_lower_third`, `add_intro_outro`, `add_end_card` et
+`apply_fusion_template` restent à construire (`add_logo` est probablement direct, en réutilisant le
+mécanisme déjà mesuré d'`add_overlay`, puisqu'il passe par `AppendToTimeline` + `trackIndex`, pas
+par `InsertXIntoTimeline` — donc pas soumis à la même limitation « toujours piste 1 »).
