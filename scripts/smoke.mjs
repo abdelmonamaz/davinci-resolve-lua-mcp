@@ -52,7 +52,7 @@ const TOOL_NAMES = [
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
-  'set_clip_color', 'set_clips_enabled', 'add_markers_batch',
+  'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -250,7 +250,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 30 tools', async () => {
+  await check('tools/list has the 31 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -560,6 +560,19 @@ return tl:GetStartTimecode()`);
         expect(item && typeof item.unique_id === 'string', `no imported item: ${JSON.stringify(r.data.imported)}`);
         st.importedClipId = item.unique_id;
         return `${JSON.stringify(item.name)} (unique id ${item.unique_id}, type ${item.type})`;
+      });
+      await check('find_clip finds icon.png by filename substring, recursively from the root', async () => {
+        const r = await call('find_clip', { query: 'icon', mode: 'filename' });
+        expect(!r.isError, r.data.error ?? r.text);
+        const match = asList(r.data.clips).find((c) => c.unique_id === st.importedClipId);
+        expect(match, `icon.png not found: ${JSON.stringify(r.data.clips)}`);
+        expect(match.bin_path === '/RLB_smoke_bin', `bin_path ${match.bin_path}`);
+        return `total ${r.data.total}, found at ${match.bin_path}, file_name ${JSON.stringify(match.file_name)}`;
+      });
+      await check('find_clip returns no match for an unused query', async () => {
+        const r = await call('find_clip', { query: 'RLB_no_such_clip_query', mode: 'filename' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.total === 0, `total ${r.data.total}`);
       });
     }
 

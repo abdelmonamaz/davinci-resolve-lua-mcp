@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 30 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 31 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -23,6 +23,7 @@ import {
   deleteMarkersSnippet,
   deleteTimelineItemsSnippet,
   duplicateTimelineSnippet,
+  findClipSnippet,
   importMediaSnippet,
   listClipsSnippet,
   listProjectsSnippet,
@@ -80,6 +81,7 @@ export const TOOL_NAMES = [
   'set_clip_color',
   'set_clips_enabled',
   'add_markers_batch',
+  'find_clip',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -95,7 +97,7 @@ Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) re
 
 There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path.`;
 
 export type ToolResult = CallToolResult;
 
@@ -1134,6 +1136,29 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = await runSnippet(addMarkersBatchSnippet(specs));
         if ('result' in r) return r.result;
         return ok({ ...r.data, added: asList(r.data['added']), failed: asList(r.data['failed']) });
+      }),
+  );
+
+  // 31. find_clip ------------------------------------------------------------------------------
+  server.registerTool(
+    'find_clip',
+    {
+      title: 'Find a Media Pool clip',
+      description:
+        'Searches every bin of the Media Pool, recursively from the root, for clips matching a query, and returns up to limit matches with their bin path and clip properties. "filename" (the default) is a case-insensitive, plain-text substring match against File Name/Clip Name; "start_tc" is an exact match against the clip\'s Start TC (e.g. "01:00:00:00"). Use create_bin to find or create a bin by path instead.',
+      inputSchema: z.object({
+        query: z.string().min(1).max(500).describe('Substring to search for (filename mode), or an exact Start TC string (start_tc mode).'),
+        mode: z.enum(['filename', 'start_tc']).default('filename').describe('"filename" (default) or "start_tc".'),
+        limit: z.int().min(1).max(200).default(50).describe('Maximum matches to return, 1..200.'),
+      }),
+      outputSchema: z.looseObject({ query: z.string(), mode: z.string(), total: z.number(), limit: z.number(), truncated: z.boolean(), clips: z.array(anyRecord) }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ query, mode, limit }) =>
+      guard('find_clip', async () => {
+        const r = await runSnippet(findClipSnippet(query, mode, limit));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, clips: asList(r.data['clips']) });
       }),
   );
 

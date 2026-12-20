@@ -583,6 +583,55 @@ return { ok = true, name = bin:GetName(), parent_bin_path = (bin_path == "" and 
 `;
 }
 
+export type FindClipMode = 'filename' | 'start_tc';
+
+/**
+ * find_clip: recursively walks every Media Pool bin from the root (MediaPoolItem:GetClipProperty),
+ * matching either a case-insensitive, plain-text substring of File Name/Clip Name ("filename") or
+ * an exact Start TC string ("start_tc", e.g. "01:00:00:00"). There is no bulk/recursive clip search
+ * in the .pyi, so this walks GetSubFolderList() itself rather than requiring the caller to page
+ * through list_media_pool_clips one bin at a time.
+ */
+export function findClipSnippet(query: string, mode: FindClipMode, limit: number): string {
+  const matchExpr =
+    mode === 'filename'
+      ? `local fname = string.lower(p["File Name"] or p["Clip Name"] or c:GetName() or "")
+    if string.find(fname, query, 1, true) then matched = true end`
+      : `if p["Start TC"] == query_raw then matched = true end`;
+  return `${PRELUDE}local mp = project:GetMediaPool()
+local root = mp and mp:GetRootFolder()
+if not root then return { ok = false, error = "GetRootFolder returned nil" } end
+local query_raw = ${luaString(query)}
+local query = string.lower(query_raw)
+local matches = {}
+local function walk(folder, bin_path)
+  local clips = folder:GetClipList() or {}
+  for i = 1, #clips do
+    local c = clips[i]
+    local p = c:GetClipProperty() or {}
+    local matched = false
+    ${matchExpr}
+    if matched then
+      matches[#matches + 1] = { name = p["Clip Name"] or c:GetName(), unique_id = c:GetUniqueId(),
+        file_path = p["File Path"], file_name = p["File Name"], start_tc = p["Start TC"],
+        duration = p["Duration"], fps = n(p["FPS"]), resolution = p["Resolution"], type = p["Type"],
+        frames = n(p["Frames"]), clip_color = p["Clip Color"], bin_path = bin_path }
+    end
+  end
+  local subs = folder:GetSubFolderList() or {}
+  for i = 1, #subs do
+    walk(subs[i], bin_path .. "/" .. subs[i]:GetName())
+  end
+end
+walk(root, "")
+local total = #matches
+local limit = ${luaInt(limit)}
+local out = {}
+for i = 1, math.min(total, limit) do out[i] = matches[i] end
+return { ok = true, query = query_raw, mode = ${luaString(mode)}, total = total, limit = limit, truncated = total > limit, clips = out }
+`;
+}
+
 /**
  * import_media: MediaPool:ImportMedia into a bin path. Measured live (docs/api-inventory.md,
  * Phase 4): this build returns nil for the .pyi's documented ImportClipInfo dict form
@@ -982,6 +1031,9 @@ export function allSnippetSamples(): Record<string, string> {
     captureFrameAtTimecode: captureFrameSnippet('/tmp/still.png', '01:00:00:12'),
     createBinRoot: createBinSnippet('B-roll "v2"', []),
     createBinNested: createBinSnippet('Sub', ['Bin "one"', 'sub]]bin']),
+    findClipFilename: findClipSnippet('clip "1".mp4', 'filename', 50),
+    findClipStartTc: findClipSnippet('01:00:00:00', 'start_tc', 10),
+    findClipAdversarial: findClipSnippet('sub]]bin\\"\n', 'filename', 1),
     importMedia: importMediaSnippet(['/Users/x/clip "1".mp4', '/tmp/clip2.mp4'], []),
     importMediaIntoBin: importMediaSnippet(['/tmp/clip.mp4'], ['B-roll']),
     appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),

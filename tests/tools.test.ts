@@ -1,4 +1,4 @@
-// The 30 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 31 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 30 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 31 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -104,7 +104,7 @@ test('tools/list: exactly the 30 tools, each with title, hints and openWorldHint
       assert.ok(!/always|you must|never call/i.test(t.description ?? ''), `${t.name} description describes, it does not instruct`);
     }
     const byName = Object.fromEntries(tools.map((t) => [t.name, t.annotations ?? {}]));
-    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs', 'get_timeline_settings', 'undo_hint']) {
+    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs', 'get_timeline_settings', 'undo_hint', 'find_clip']) {
       assert.equal(byName[n]?.readOnlyHint, true, `${n} read-only`);
       assert.equal(byName[n]?.destructiveHint, false);
     }
@@ -741,6 +741,29 @@ test('add_markers_batch adds several markers in one call and reports per-marker 
     assert.deepEqual(ok['added'], [10]);
     assert.equal((ok['failed'] as Array<Record<string, unknown>>)[0]?.['frame'], 20);
     assert.match(stub.lastCode(), /tl:AddMarker\(m\.frame, m\.color, m\.name, m\.note, m\.duration\)/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('find_clip walks every bin recursively, defaults to filename mode, and sends a plain-text (non-pattern) match', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: true, query: 'clip.mp4', mode: 'filename', total: 1, limit: 50, truncated: false, clips: [{ name: 'clip.mp4', unique_id: 'c1', bin_path: '/Footage' }] } },
+    { result: { ok: true, query: '01:00:00:00', mode: 'start_tc', total: 0, limit: 10, truncated: false, clips: [] } },
+  );
+  const r = await rig(stub);
+  try {
+    const byName = structured(await r.client.callTool({ name: 'find_clip', arguments: { query: 'clip.mp4' } }));
+    assert.equal(byName['total'], 1);
+    assert.deepEqual(byName['clips'], [{ name: 'clip.mp4', unique_id: 'c1', bin_path: '/Footage' }]);
+    assert.match(stub.lastCode(), /mode = "filename"/);
+    assert.match(stub.lastCode(), /string\.find\(fname, query, 1, true\)/);
+    assert.match(stub.lastCode(), /GetSubFolderList\(\)/);
+
+    const byTc = structured(await r.client.callTool({ name: 'find_clip', arguments: { query: '01:00:00:00', mode: 'start_tc', limit: 10 } }));
+    assert.equal(byTc['total'], 0);
+    assert.match(stub.lastCode(), /mode = "start_tc"/);
+    assert.match(stub.lastCode(), /p\["Start TC"\] == query_raw/);
   } finally {
     await r.close();
   }

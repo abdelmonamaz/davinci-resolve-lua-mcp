@@ -276,3 +276,16 @@ marqueurs du même appel batch sont ajoutés normalement et le résultat disting
 frame plutôt que d'échouer tout l'appel. Aucun des deux (colonne couleur, enabled, marqueurs batch)
 n'a de garde `confirm` : chaque changement est trivialement réversible en rappelant l'outil avec
 l'état inverse (ou en republiant le marqueur), comme `set_clip_properties`.
+
+## Phase 4 (find_clip)
+
+Il n'existe aucune méthode de recherche récursive dans le `.pyi` : `find_clip` marche donc l'arbre de
+chutiers lui-même (`Folder:GetSubFolderList()` récursif depuis `MediaPool:GetRootFolder()`) et
+applique `MediaPoolItem:GetClipProperty()` à chaque clip de chaque chutier. **Mesuré en direct** : un
+clip importé (`icon.png`) dans un sous-chutier `RLB_smoke_bin` est bien retrouvé par une
+sous-chaîne insensible à la casse de `File Name`/`Clip Name` (`string.find(..., 1, true)`, recherche
+texte brut et non motif, pour que des caractères comme `.` ou `(` dans un nom de fichier ne soient
+jamais interprétés), avec le bon `bin_path` reconstruit pendant la récursion. Le mode `start_tc`
+compare `GetClipProperty("Start TC")` à une chaîne exacte (`.pyi` ligne ~232, format
+`"01:00:00:00"`) ; non mesuré plus en détail dans cette session (aucun clip de test n'a une valeur
+Start TC distincte de zéro à comparer). Outil en lecture seule, sans garde `confirm`.
