@@ -53,7 +53,7 @@ const TOOL_NAMES = [
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
-  'import_timeline_file', 'add_overlay',
+  'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -267,7 +267,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 34 tools', async () => {
+  await check('tools/list has the 35 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -597,6 +597,30 @@ return r`);
       return `before ${JSON.stringify(r.data.before)} -> after ${JSON.stringify(r.data.after)}`;
     });
 
+    await check('set_cinematic_crop refuses without confirm', async () => {
+      const r = await call('set_cinematic_crop', { ratio: '2.39', mode: 'bars' });
+      expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+      expect(/confirm=true/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+    });
+    await check('set_cinematic_crop bars narrows via Timeline:SetOutputBlanking', async () => {
+      const r = await call('set_cinematic_crop', { ratio: '2.39', mode: 'bars', confirm: true });
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(r.data.target_height < r.data.height, `target_height ${r.data.target_height} not under height ${r.data.height}`);
+      expect(r.data.blanking_top + r.data.blanking_bottom + r.data.target_height === r.data.height, `blanking ${r.data.blanking_top}+${r.data.blanking_bottom}+${r.data.target_height} != ${r.data.height}`);
+      return `${r.data.width}x${r.data.height} -> target_height ${r.data.target_height}, blanking top ${r.data.blanking_top} bottom ${r.data.blanking_bottom}`;
+    });
+    await check('set_cinematic_crop native narrows the timeline resolution and sets Scaling on video items', async () => {
+      const r = await call('set_cinematic_crop', { ratio: '1.85', mode: 'native', confirm: true });
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(String(r.data.after.timelineResolutionHeight) === String(r.data.target_height), `after.timelineResolutionHeight ${r.data.after.timelineResolutionHeight}, expected ${r.data.target_height}`);
+      return `${r.data.before.timelineResolutionHeight} -> ${r.data.after.timelineResolutionHeight}; items_updated ${JSON.stringify(r.data.items_updated)}, items_failed ${JSON.stringify(r.data.items_failed)}`;
+    });
+    await check('set_cinematic_crop refuses a ratio that would not narrow the already-narrowed timeline further', async () => {
+      const r = await call('set_cinematic_crop', { ratio: '1.85', mode: 'native', confirm: true });
+      expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+      expect(/already narrower than or equal/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+    });
+
     if (hasContent) {
       await check('capture_frame writes a still image', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-capture-'));
@@ -714,7 +738,10 @@ return tl:GetStartTimecode()`);
         const r = await call('set_clip_properties', { unique_id: appendedItemId, zoom_x: 50, crop_left: 200, cropping_enabled: true, opacity: 60 });
         expect(!r.isError, r.data.error ?? r.text);
         expect(r.data.after.ZoomX === 50, `ZoomX ${r.data.after.ZoomX}`);
-        expect(r.data.after.CropLeft === 200, `CropLeft ${r.data.after.CropLeft}`);
+        // Measurement: at some resolutions (e.g. after set_cinematic_crop's native mode changed the
+        // timeline's own resolution) Resolve echoes CropLeft back with float noise (200.00000000000003
+        // rather than exactly 200), so this tolerates a tiny epsilon instead of exact equality.
+        expect(Math.abs(r.data.after.CropLeft - 200) < 1e-6, `CropLeft ${r.data.after.CropLeft}`);
         expect(r.data.after.Opacity === 60, `Opacity ${r.data.after.Opacity}`);
         return `ZoomX ${r.data.before.ZoomX} -> ${r.data.after.ZoomX}, CropLeft ${r.data.before.CropLeft} -> ${r.data.after.CropLeft}, Opacity ${r.data.before.Opacity} -> ${r.data.after.Opacity}`;
       });

@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 34 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 35 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -38,6 +38,9 @@ import {
   projectInfoSnippet,
   renderSnippet,
   renderStatusSnippet,
+  SCALE_MODES,
+  type ScalingModeName,
+  setCinematicCropSnippet,
   setClipColorSnippet,
   setClipPropertiesSnippet,
   setClipsEnabledSnippet,
@@ -90,6 +93,7 @@ export const TOOL_NAMES = [
   'set_timeline_format',
   'import_timeline_file',
   'add_overlay',
+  'set_cinematic_crop',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -103,9 +107,9 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true) and add_overlay also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay and set_cinematic_crop also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.`;
 
 export type ToolResult = CallToolResult;
 
@@ -1000,7 +1004,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: 'Set timeline item properties',
       description:
-        `Sets one or more Transform, Crop, Opacity/CompositeEnabled/CompositeMode properties of a timeline item (TimelineItem:SetProperties), found by unique_id (from get_timeline_items) across every video, audio and subtitle track, and returns the properties before and after. Only this measured-working subset is exposed; audio, lens correction and retiming keys are not covered. Does not work on generator items. Not gated by confirm: every value is reported back and reversible by calling again. composite_mode accepts: ${Object.keys(COMPOSITE_MODES).join(', ')}.`,
+        `Sets one or more Transform, Crop, Opacity/CompositeEnabled/CompositeMode/Scaling properties of a timeline item (TimelineItem:SetProperties), found by unique_id (from get_timeline_items) across every video, audio and subtitle track, and returns the properties before and after. Only this measured-working subset is exposed; audio, lens correction and retiming keys are not covered. Does not work on generator items. Not gated by confirm: every value is reported back and reversible by calling again. composite_mode accepts: ${Object.keys(COMPOSITE_MODES).join(', ')}. scaling accepts: ${Object.keys(SCALE_MODES).join(', ')}.`,
       inputSchema: z.object({
         unique_id: z.string().min(1).max(200).describe('TimelineItem unique_id to change, from get_timeline_items.'),
         transform_enabled: z.boolean().optional().describe('Enable/disable the Transform filter section.'),
@@ -1024,6 +1028,7 @@ export function createServer(deps: ServerDeps): McpServer {
         composite_enabled: z.boolean().optional().describe('Enable/disable the Composite filter section.'),
         composite_mode: z.enum(Object.keys(COMPOSITE_MODES) as [CompositeModeName, ...CompositeModeName[]]).optional().describe('Blend mode (resolve.COMPOSITE_* constant, measured).'),
         opacity: z.number().optional().describe('0.0 to 100.0.'),
+        scaling: z.enum(Object.keys(SCALE_MODES) as [ScalingModeName, ...ScalingModeName[]]).optional().describe('How the clip fills a frame that does not match its source (resolve.SCALE_* constant, measured).'),
       }),
       outputSchema: z.looseObject({
         timeline: z.string(),
@@ -1059,6 +1064,7 @@ export function createServer(deps: ServerDeps): McpServer {
         if (rest.composite_enabled !== undefined) properties.compositeEnabled = rest.composite_enabled;
         if (rest.composite_mode !== undefined) properties.compositeMode = COMPOSITE_MODES[rest.composite_mode];
         if (rest.opacity !== undefined) properties.opacity = rest.opacity;
+        if (rest.scaling !== undefined) properties.scaling = SCALE_MODES[rest.scaling];
         if (Object.keys(properties).length === 0) return fail('at least one property must be given');
         const r = await runSnippet(setClipPropertiesSnippet(unique_id, properties));
         return 'result' in r ? r.result : ok(r.data);
@@ -1284,6 +1290,46 @@ export function createServer(deps: ServerDeps): McpServer {
           addOverlaySnippet(media_unique_id, track_index, start_frame, duration_frames, COMPOSITE_MODES[composite_mode], opacity),
         );
         return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 35. set_cinematic_crop ------------------------------------------------------------------------
+  server.registerTool(
+    'set_cinematic_crop',
+    {
+      title: 'Apply a cinematic crop ratio',
+      description:
+        "Narrows the current timeline to a cinematic ratio, computed from the timeline's own width. mode \"bars\" calls Timeline:SetOutputBlanking (letterbox bars at render/delivery; the API call and its read-back are measured, a rendered file's actual pixels were not inspected). mode \"native\" shrinks the timeline's own resolution (Timeline:SetSettings, like set_timeline_format) and sets every video-track item's Scaling to Crop (resolve.SCALE_CROP) so clips fill the narrower frame instead of letterboxing; items_failed lists any item that refused (e.g. a generator). Refuses with an error, no change made, when the ratio would not narrow the timeline. Adds or changes permanent, visible project state, so it refuses unless confirm is true.",
+      inputSchema: z.object({
+        ratio: z.enum(['2.39', '2.35', '2.00', '1.85']).describe('Target cinematic aspect ratio.'),
+        mode: z.enum(['bars', 'native']).describe('"bars": letterbox via Timeline:SetOutputBlanking. "native": shrink the timeline resolution and crop-scale every video clip.'),
+        confirm: z.boolean().default(false).describe('Must be true: this changes permanent, visible project state.'),
+      }),
+      outputSchema: z.looseObject({
+        mode: z.string(),
+        ratio: z.number(),
+        timeline: z.string(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        target_height: z.number().optional(),
+        before: anyRecord.optional(),
+        after: anyRecord.optional(),
+        blanking_top: z.number().optional(),
+        blanking_bottom: z.number().optional(),
+        items_updated: z.array(z.string()).optional(),
+        items_failed: z.array(z.string()).optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ ratio, mode, confirm }) =>
+      guard('set_cinematic_crop', async () => {
+        if (!confirm) return fail('refused: changing the cinematic crop needs confirm=true; ask the user, then call again');
+        const r = await runSnippet(setCinematicCropSnippet(Number(ratio), mode));
+        if ('result' in r) return r.result;
+        if (mode === 'native') {
+          return ok({ ...r.data, items_updated: asList(r.data['items_updated']), items_failed: asList(r.data['items_failed']) });
+        }
+        return ok(r.data);
       }),
   );
 

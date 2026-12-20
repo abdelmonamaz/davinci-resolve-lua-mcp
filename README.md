@@ -109,7 +109,7 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `append_clips` | Appends Media Pool clips (by unique id) to one video track of the current timeline, in order, after whatever is already there | `clips` (unique_id, optional start_frame/end_frame, 1..100); `track_index` (default 1, must exist) | writes |
 | `delete_timeline_items` | Removes one or more clips from the current timeline by unique id, searched across every video, audio and subtitle track | `unique_ids` (1..200); `ripple_delete` (default `false`); `confirm` must be `true` | destructive |
 | `trim_timeline_item` | Moves a timeline item's start and/or end to a new absolute timeline frame; extending past an adjacent item overwrites it | `unique_id`; `start_frame`, `end_frame` (at least one); `confirm` must be `true` | destructive |
-| `set_clip_properties` | Sets Transform, Crop and Opacity/CompositeEnabled/CompositeMode properties of a timeline item, and returns the properties before and after | `unique_id`; any of `pan`, `tilt`, `zoom_x`, `zoom_y`, `rotation_angle`, crop fields, `opacity`, `composite_mode`, etc. (at least one) | writes |
+| `set_clip_properties` | Sets Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling properties of a timeline item, and returns the properties before and after | `unique_id`; any of `pan`, `tilt`, `zoom_x`, `zoom_y`, `rotation_angle`, crop fields, `opacity`, `composite_mode`, `scaling`, etc. (at least one) | writes |
 | `set_clip_color` | Sets or clears the colour tag of one or more timeline items, found by unique id; reports per-item changed/failed | `unique_ids` (1..200); `color` (one of the 16 clip colours, or `None` to clear) | writes |
 | `set_clips_enabled` | Enables or disables one or more timeline items, found by unique id; reports per-item changed/failed | `unique_ids` (1..200); `enabled` | writes |
 | `add_markers_batch` | Adds several markers to the current timeline in one call; a bad frame fails only that marker | `markers` (1..200, each `frame`, `color`, `name`, `note`, `duration`) | writes |
@@ -117,14 +117,17 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `set_timeline_format` | Changes the current timeline's frame rate and/or resolution, and returns the settings before and after | `frame_rate`, `width`, `height` (at least one); `confirm` must be `true` | writes |
 | `import_timeline_file` | Imports an `.otio` or `.fcpxml` file as a new timeline, and reports which items are linked to a Media Pool clip vs. missing one | `file_path`; `timeline_name`, `import_source_clips`, `source_clips_path` (all optional); `dry_run` (no `confirm` needed) or `confirm` must be `true` | writes |
 | `add_overlay` | Places a Media Pool clip on an existing video track at a given frame range, with a composite mode and opacity | `media_unique_id`, `track_index`, `start_frame`, `duration_frames`; `composite_mode` (default `Screen`), `opacity`; `confirm` must be `true` | writes |
+| `set_cinematic_crop` | Narrows the current timeline to a cinematic ratio: letterbox bars (`SetOutputBlanking`), or a native crop-scaled resolution | `ratio` (`2.39`, `2.35`, `2.00` or `1.85`); `mode` (`bars` or `native`); `confirm` must be `true` | writes |
 
-Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items` and `trim_timeline_item` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline`, `create_timeline`, `set_timeline_format`, `import_timeline_file` (unless `dry_run` is true) and `add_overlay` add or change permanent, visible content in the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. `set_clip_color`, `set_clips_enabled` and `add_markers_batch` have no `confirm` gate either, like `set_clip_properties`: every change is reversible by calling again. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
+Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items` and `trim_timeline_item` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline`, `create_timeline`, `set_timeline_format`, `import_timeline_file` (unless `dry_run` is true), `add_overlay` and `set_cinematic_crop` add or change permanent, visible content in the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. `set_clip_color`, `set_clips_enabled` and `add_markers_batch` have no `confirm` gate either, like `set_clip_properties`: every change is reversible by calling again. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
 Marker colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream.
 
 Clip colours: Orange, Apricot, Yellow, Lime, Olive, Green, Teal, Navy, Blue, Purple, Violet, Pink, Tan, Beige, Brown, Chocolate.
 
 Composite modes (`set_clip_properties`, `add_overlay`): Normal, Add, Subtract, Multiply, Screen, Overlay, HardLight, SoftLight, Darken, Lighten, Exclusion, Hue.
+
+Scaling modes (`set_clip_properties`, used internally by `set_cinematic_crop`'s `native` mode): UseProject, Crop, Fit, Fill, Stretch.
 
 <details>
 <summary>Writing Lua for <code>run_lua</code></summary>
@@ -314,7 +317,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 34 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 35 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

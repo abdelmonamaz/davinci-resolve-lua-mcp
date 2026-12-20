@@ -106,7 +106,8 @@
     { "name": "find_clip", "description": "Search every Media Pool bin recursively for clips by filename substring or exact Start TC." },
     { "name": "set_timeline_format", "description": "Change the current timeline's frame rate and/or resolution; requires confirm=true." },
     { "name": "import_timeline_file", "description": "Import an .otio or .fcpxml file as a new timeline; dry_run previews the linked/missing report without leaving anything behind." },
-    { "name": "add_overlay", "description": "Place a Media Pool clip on an existing video track at a given range, with a composite mode and opacity." }
+    { "name": "add_overlay", "description": "Place a Media Pool clip on an existing video track at a given range, with a composite mode and opacity." },
+    { "name": "set_cinematic_crop", "description": "Narrow the current timeline to a cinematic ratio, with letterbox bars or a native crop-scaled resolution." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

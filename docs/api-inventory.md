@@ -367,3 +367,51 @@ recule ou chevauche), de sorte que chaque appel ne dépend jamais de la valeur q
 de fixer pour l'autre borne. Requiert `confirm=true` : contrairement à `set_clip_properties`,
 `add_overlay` ajoute un clip visible et permanent, ce n'est pas un simple changement de propriété
 réversible.
+
+## Phase 4 (set_cinematic_crop, Q4 répondu, constantes resolve.SCALE_*)
+
+**Q4 de la planification** (« L'option Output Blanking est-elle accessible par une clé de réglage
+de la timeline ? ») : **non**. `Timeline:SetOutputBlanking`/`GetOutputBlanking` sont une paire de
+méthodes dédiées (comme `TimelineItem:SetProperties`), pas une clé lisible par `GetSettings()`.
+**Mesuré en direct** sur `bridge-smoke` : le dictionnaire `{Top, Bottom, Left, Right}` accepte des
+valeurs de blanking indépendantes par côté et les relit fidèlement après un `SetOutputBlanking`
+explicite (`Top=20, Bottom=20` → relu `Top=20, Bottom≈20`, bruit flottant `19.999988555908203`
+inclus — même type de bruit flottant que celui documenté plus bas pour `CropLeft`). Piège mesuré :
+sur une timeline où le blanking n'a **jamais** été réglé explicitement, `GetOutputBlanking()` renvoie
+par défaut `Bottom` et `Right` égaux aux dimensions **pleines** de la frame (ex. `Bottom=1080`,
+`Right=1920` sur du 1920×1080), alors que `Top` et `Left` valent `0` — un défaut asymétrique et
+contre-intuitif si on lit ces champs comme des « épaisseurs de blanking ». `set_cinematic_crop`
+contourne ce piège en envoyant systématiquement les quatre clés explicitement à chaque appel
+(jamais une clé omise), donc ne dépend jamais de ce défaut. Ce qui n'est **pas** mesuré : l'effet
+visuel réel sur un rendu exporté (les pixels dans la zone de blanking sont-ils vraiment noircis à
+l'export ?) — seul l'appel API et sa relecture ont été vérifiés, pas un fichier rendu inspecté
+pixel par pixel.
+
+`resolve.SCALE_*` (`.pyi` ligne 78, `TimelineItemProperties.Scaling`) : contrairement aux
+`COMPOSITE_*`, **les 5 constantes se résolvent toutes** sur ce build : UseProject=0, Crop=1, Fit=2,
+Fill=3, Stretch=4. Exposées comme `SCALE_MODES` dans `lua.ts`, et maintenant un champ `scaling` sur
+`set_clip_properties`.
+
+`set_cinematic_crop` calcule sa hauteur cible à partir de la largeur **actuelle** de la timeline
+(`tl:GetSettings().timelineResolutionWidth/Height`, converties en nombres), arrondie au nombre pair
+le plus proche (égalité arrondie vers le haut). Refuse avant tout changement si le ratio demandé ne
+réduirait pas la hauteur (`target_height >= height`). Mode `bars` : un seul appel
+`Timeline:SetOutputBlanking` sur la timeline entière (pas de boucle par clip). Mode `native` :
+réutilise `Timeline:SetSettings` (le même appel que `set_timeline_format`) pour rétrécir la
+résolution réelle de la timeline, puis boucle sur chaque item de chaque piste vidéo et appelle
+`SetProperties({Scaling = 1})` (Crop) pour qu'il remplisse la frame rétrécie en coupant le surplus
+plutôt qu'en ajoutant des bandes. **Mesuré en direct** sur `bridge-smoke` (1280×720 après le test de
+`set_timeline_format` précédent, ratio 2.39 en bars puis 1.85 en native) : les deux modes réussissent
+du premier coup ; le générateur « Solid Color » présent sur V1 échoue silencieusement
+`SetProperties({Scaling=1})` (`items_failed` le liste), cohérent avec la mesure déjà faite sur
+`set_clip_properties` que les items générateurs ne supportent pas `SetProperties`/`GetProperties`.
+Demander deux fois le même ratio en mode `native` (la seconde fois sur une timeline déjà rétrécie à
+cette hauteur) déclenche bien le refus « already narrower than or equal », confirmant que le calcul
+relit la résolution réelle à chaque appel plutôt que de se fier à un état mis en cache.
+
+**Effet de bord mesuré, pas un bug de cet outil** : rétrécir réellement la résolution de la timeline
+(mode `native`) juste avant l'ancien test `set_clip_properties` (`crop_left=200`) fait apparaître un
+bruit flottant qui n'apparaissait pas avant (`CropLeft` relu comme `200.00000000000003` au lieu de
+`200` pile) — le test en direct tolère maintenant une petite tolérance plutôt qu'une égalité stricte,
+cohérent avec l'encodeur JSON du pont qui utilise déjà `%.17g` pour les nombres non entiers (voir
+CLAUDE.md, conventions Lua).

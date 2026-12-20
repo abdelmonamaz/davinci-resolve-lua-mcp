@@ -872,10 +872,20 @@ export const COMPOSITE_MODES = {
 export type CompositeModeName = keyof typeof COMPOSITE_MODES;
 
 /**
+ * resolve.SCALE_* globals (.pyi line 78, TimelineItemProperties.Scaling). Measured live
+ * (docs/api-inventory.md, Phase 4): all five resolve, unlike COMPOSITE_*. SCALE_CROP fills the
+ * frame and crops overflow (used by set_cinematic_crop's native mode so a narrowed timeline does
+ * not letterbox each clip); SCALE_FIT letterboxes/pillarboxes, SCALE_FILL and SCALE_STRETCH distort
+ * to fill, SCALE_USE_PROJECT defers to the project default.
+ */
+export const SCALE_MODES = { UseProject: 0, Crop: 1, Fit: 2, Fill: 3, Stretch: 4 } as const;
+export type ScalingModeName = keyof typeof SCALE_MODES;
+
+/**
  * set_clip_properties input, in the TS-side camelCase this file uses internally (the tool's own
  * input is snake_case; server.ts maps one to the other). Limited to the subset of
  * TimelineItemProperties (.pyi line 1348) measured live (docs/api-inventory.md, Phase 4): Transform,
- * Crop, Opacity/CompositeEnabled/CompositeMode on a media-backed item. The Audio, Pitch/Yaw,
+ * Crop, Opacity/CompositeEnabled/CompositeMode/Scaling on a media-backed item. The Audio, Pitch/Yaw,
  * LensCorrection, Retime and DynamicZoom properties are either unmeasured or (for Audio) did not
  * apply to the video-track item tested, so none of those are exposed here.
  */
@@ -901,6 +911,7 @@ export interface ClipPropertyInput {
   compositeEnabled?: boolean;
   compositeMode?: number;
   opacity?: number;
+  scaling?: number;
 }
 
 /** ClipPropertyInput key -> the TimelineItemProperties key Resolve expects. */
@@ -926,6 +937,7 @@ const CLIP_PROPERTY_KEYS: Record<keyof ClipPropertyInput, string> = {
   compositeEnabled: 'CompositeEnabled',
   compositeMode: 'CompositeMode',
   opacity: 'Opacity',
+  scaling: 'Scaling',
 };
 
 /** `{ ZoomX = 50.0, CroppingEnabled = true, ... }` for every defined key of `properties`. */
@@ -1026,6 +1038,86 @@ if not item:SetProperties(requested) then
 end
 return { ok = true, timeline = tl:GetName(), track_index = track_index, unique_id = item:GetUniqueId(), name = item:GetName(),
   start = item:GetStart(), ["end"] = item:GetEnd(), duration = item:GetDuration(), properties = item:GetProperties() or {} }
+`;
+}
+
+/**
+ * set_cinematic_crop: narrows the current timeline to a cinematic ratio, computing the target
+ * height from its own measured width (rounded to the nearest even number, ties rounding up, since
+ * codecs generally want even dimensions). "bars" mode calls Timeline:SetOutputBlanking (measured
+ * live, docs/api-inventory.md Phase 4: the dict's Top/Bottom/Left/Right are independent pixel
+ * amounts, round-trip correctly through GetOutputBlanking when every key is sent explicitly, but
+ * an UNSET side defaults to the full width/height rather than 0 — this snippet always sends all
+ * four keys to avoid relying on that default). Whether a render actually blacks out the blanked
+ * pixels has not been confirmed by inspecting a rendered file; only the API call and its read-back
+ * are measured. "native" mode instead shrinks the timeline's own resolution
+ * (Timeline:SetSettings, the same call set_timeline_format makes) and sets every video-track item's
+ * Scaling to SCALE_CROP (resolve.SCALE_* measured live: UseProject=0, Crop=1, Fit=2, Fill=3,
+ * Stretch=4) so each clip fills the narrower frame by cropping overflow instead of letterboxing;
+ * items_failed lists any item SetProperties refused (e.g. a generator, per set_clip_properties's
+ * own measurement). Refuses with ok=false, before any change, when the requested ratio would not
+ * narrow the timeline at all.
+ */
+export function setCinematicCropSnippet(ratio: number, mode: 'bars' | 'native'): string {
+  const nativeBranch = `local keys = ${luaStringList(TIMELINE_SETTINGS_KEYS)}
+  local function pick(t)
+    local out = {}
+    for i = 1, #keys do
+      local k = keys[i]
+      if t[k] ~= nil then out[k] = t[k] end
+    end
+    return out
+  end
+  local before = pick(tl:GetSettings() or {})
+  local applied = tl:SetSettings({ useCustomSettings = "1", timelineResolutionWidth = tostring(width), timelineResolutionHeight = tostring(target_height) })
+  if not applied then
+    return { ok = false, error = "SetSettings returned false: the project may reject this resolution", timeline = tl:GetName(), width = width, height = height, target_height = target_height, before = before }
+  end
+  local after = pick(tl:GetSettings() or {})
+  local updated, failed = {}, {}
+  local track_count = tl:GetTrackCount("video") or 0
+  for idx = 1, track_count do
+    local items = tl:GetItemListInTrack("video", idx) or {}
+    for i = 1, #items do
+      local id = items[i]:GetUniqueId()
+      if items[i]:SetProperties({ Scaling = ${luaInt(SCALE_MODES.Crop)} }) then
+        updated[#updated + 1] = id
+      else
+        failed[#failed + 1] = id
+      end
+    end
+  end
+  return { ok = true, mode = mode, ratio = ratio, timeline = tl:GetName(), width = width, height = height,
+    target_height = target_height, before = before, after = after, items_updated = updated, items_failed = failed }
+`;
+  const barsBranch = `local before = tl:GetOutputBlanking() or {}
+  local diff = height - target_height
+  local top = math.floor(diff / 2)
+  local bottom = diff - top
+  local applied = tl:SetOutputBlanking({ Top = top, Bottom = bottom, Left = 0, Right = width })
+  if not applied then
+    return { ok = false, error = "SetOutputBlanking returned false", timeline = tl:GetName(), width = width, height = height, target_height = target_height, before = before }
+  end
+  local after = tl:GetOutputBlanking() or {}
+  return { ok = true, mode = mode, ratio = ratio, timeline = tl:GetName(), width = width, height = height,
+    target_height = target_height, blanking_top = top, blanking_bottom = bottom, before = before, after = after }
+`;
+  return `${PRELUDE}${NEED_TIMELINE}local ratio = ${luaNumber(ratio)}
+local mode = ${luaString(mode)}
+local settings = tl:GetSettings() or {}
+local width = tonumber(settings.timelineResolutionWidth)
+local height = tonumber(settings.timelineResolutionHeight)
+if not width or not height then
+  return { ok = false, error = "could not read the timeline's current resolution (timelineResolutionWidth/Height)" }
+end
+local target_height = math.floor((width / ratio) / 2 + 0.5) * 2
+if target_height >= height then
+  return { ok = false, error = "the timeline (" .. width .. "x" .. height .. ") is already narrower than or equal to ratio " .. ratio .. "; no crop needed",
+    width = width, height = height, target_height = target_height }
+end
+if mode == "bars" then
+${barsBranch}else
+${nativeBranch}end
 `;
 }
 
@@ -1201,6 +1293,8 @@ export function allSnippetSamples(): Record<string, string> {
     importTimelineFileDryRun: importTimelineFileSnippet('/tmp/plan.fcpxml', { importSourceClips: false }, true),
     addOverlay: addOverlaySnippet('id "overlay"\n', 2, 100, 50, COMPOSITE_MODES.Screen, 80),
     addOverlayForward: addOverlaySnippet('id2', 1, 100000, 24, COMPOSITE_MODES.Add, 100),
+    cinematicCropBars: setCinematicCropSnippet(2.39, 'bars'),
+    cinematicCropNative: setCinematicCropSnippet(1.85, 'native'),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

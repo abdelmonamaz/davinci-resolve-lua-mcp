@@ -1,4 +1,4 @@
-// The 34 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 35 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 34 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 35 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -129,6 +129,7 @@ test('tools/list: exactly the 34 tools, each with title, hints and openWorldHint
       'set_timeline_format',
       'import_timeline_file',
       'add_overlay',
+      'set_cinematic_crop',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -907,6 +908,51 @@ test('add_overlay refuses without confirm, maps composite_mode to its measured c
     assert.match(stub.lastCode(), /AppendToTimeline/);
     assert.match(stub.lastCode(), /SetStart/);
     assert.match(stub.lastCode(), /SetEnd/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('set_cinematic_crop refuses without confirm, refuses a ratio that would not narrow the timeline, and applies bars or native+Scaling', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'the timeline (1920x1080) is already narrower than or equal to ratio 2.39; no crop needed', width: 1920, height: 1080, target_height: 804 } },
+    {
+      result: {
+        ok: true, mode: 'bars', ratio: 2.39, timeline: 'TL', width: 1920, height: 1080, target_height: 804,
+        blanking_top: 138, blanking_bottom: 138,
+        before: { Top: 0, Bottom: 1080, Left: 0, Right: 1920 },
+        after: { Top: 138, Bottom: 138, Left: 0, Right: 1920 },
+      },
+    },
+    {
+      result: {
+        ok: true, mode: 'native', ratio: 1.85, timeline: 'TL', width: 1920, height: 1038, target_height: 1038,
+        before: { timelineResolutionHeight: '1080' }, after: { timelineResolutionHeight: '1038' },
+        items_updated: ['c1', 'c2'], items_failed: ['gen1'],
+      },
+    },
+  );
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({ name: 'set_cinematic_crop', arguments: { ratio: '2.39', mode: 'bars' } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const tooNarrow = await r.client.callTool({ name: 'set_cinematic_crop', arguments: { ratio: '2.39', mode: 'bars', confirm: true } });
+    assert.equal(tooNarrow.isError, true);
+    assert.match(text(tooNarrow), /already narrower than or equal to ratio/);
+    assert.match(stub.lastCode(), /local ratio = 2\.39/);
+
+    const bars = structured(await r.client.callTool({ name: 'set_cinematic_crop', arguments: { ratio: '2.39', mode: 'bars', confirm: true } }));
+    assert.equal(bars['blanking_top'], 138);
+    assert.match(stub.lastCode(), /SetOutputBlanking/);
+
+    const native = structured(await r.client.callTool({ name: 'set_cinematic_crop', arguments: { ratio: '1.85', mode: 'native', confirm: true } }));
+    assert.deepEqual(native['items_updated'], ['c1', 'c2']);
+    assert.deepEqual(native['items_failed'], ['gen1']);
+    assert.match(stub.lastCode(), /Scaling = 1/);
+    assert.match(stub.lastCode(), /useCustomSettings = "1"/);
   } finally {
     await r.close();
   }
