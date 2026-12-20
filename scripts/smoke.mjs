@@ -21,7 +21,7 @@
 // not inherit the environment on its own); RLB_LOG_LEVEL defaults to debug here and the server's
 // stderr goes to .out/smoke-server.log.
 import { execFileSync } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,6 +53,7 @@ const TOOL_NAMES = [
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
+  'import_timeline_file',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -64,6 +65,22 @@ function die(message) {
 }
 
 if (!Number.isInteger(toolTimeoutS) || toolTimeoutS < 1 || toolTimeoutS > 300) die('--timeout must be an integer 1..300');
+
+/** A minimal, clip-free, marker-free .otio document (one empty video track), for import_timeline_file. */
+function buildSmokeOtio() {
+  return JSON.stringify({
+    OTIO_SCHEMA: 'Timeline.1',
+    metadata: {},
+    name: '',
+    global_start_time: { OTIO_SCHEMA: 'RationalTime.1', rate: 25, value: 0 },
+    tracks: {
+      OTIO_SCHEMA: 'Stack.1', metadata: {}, name: '', source_range: null, effects: [], markers: [], enabled: true,
+      children: [
+        { OTIO_SCHEMA: 'Track.1', metadata: {}, name: 'Video 1', source_range: null, effects: [], markers: [], enabled: true, children: [], kind: 'Video' },
+      ],
+    },
+  });
+}
 
 // ---- Lua helpers (mirror src/lua.ts: every embedded value goes through luaStr) -----------------
 
@@ -250,7 +267,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 32 tools', async () => {
+  await check('tools/list has the 33 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -411,6 +428,75 @@ return { name = tl:GetName(), unique_id = tl:GetUniqueId(), start_frame = tl:Get
       expect(r.data.has_backup === true && r.data.last_backup && r.data.last_backup.project === st.projectName, `expected a backup recorded: ${JSON.stringify(r.data)}`);
       return r.data.advice;
     });
+
+    await check('import_timeline_file dry_run previews a minimal .otio without leaving a timeline behind', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-import-'));
+      try {
+        const file = join(dir, 'RLB_smoke_import.otio');
+        writeFileSync(file, buildSmokeOtio());
+        const r = await call('import_timeline_file', { file_path: file, timeline_name: 'RLB_smoke_import', dry_run: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.dry_run === true, `dry_run ${r.data.dry_run}`);
+        expect(r.data.unique_id === undefined, `dry_run left a unique_id: ${JSON.stringify(r.data.unique_id)}`);
+        expect(r.data.linked_count === 0 && r.data.missing_count === 0, `expected an empty timeline: ${JSON.stringify(r.data)}`);
+        const tls = await call('list_timelines');
+        expect(!tls.isError, tls.data.error ?? tls.text);
+        expect(!asList(tls.data.timelines).some((t) => t.name === 'RLB_smoke_import'), 'dry_run left RLB_smoke_import behind');
+        expect(tls.data.current_unique_id === st.smokeId, `current timeline was not restored: ${tls.data.current_unique_id}`);
+        return `dry_run true, linked_count 0, missing_count 0, ${SMOKE_TIMELINE} still current`;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await check('import_timeline_file refuses without confirm or dry_run', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-import-'));
+      try {
+        const file = join(dir, 'RLB_smoke_import.otio');
+        writeFileSync(file, buildSmokeOtio());
+        const r = await call('import_timeline_file', { file_path: file });
+        expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+        expect(/confirm=true/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+        return String(r.data.error);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    let importedTimelineId;
+    await check('import_timeline_file with confirm=true creates RLB_smoke_import, then clean up', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-import-'));
+      try {
+        const file = join(dir, 'RLB_smoke_import.otio');
+        writeFileSync(file, buildSmokeOtio());
+        const r = await call('import_timeline_file', { file_path: file, timeline_name: 'RLB_smoke_import', confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.dry_run === false, `dry_run ${r.data.dry_run}`);
+        expect(typeof r.data.unique_id === 'string' && r.data.unique_id.length > 0, `no unique_id: ${JSON.stringify(r.data)}`);
+        importedTimelineId = r.data.unique_id;
+        const tls = await call('list_timelines');
+        expect(!tls.isError, tls.data.error ?? tls.text);
+        expect(asList(tls.data.timelines).some((t) => t.unique_id === importedTimelineId), `RLB_smoke_import not listed: ${JSON.stringify(tls.data.timelines)}`);
+        return `unique id ${importedTimelineId}, became_current ${r.data.became_current}, linked_count ${r.data.linked_count}, missing_count ${r.data.missing_count}`;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    if (importedTimelineId) {
+      await check('import_timeline_file cleanup: delete RLB_smoke_import, restore bridge-smoke as current', async () => {
+        const r = await lua(`${LUA_PRELUDE}local mp = project:GetMediaPool()
+if not mp then error("GetMediaPool returned nil") end
+local tl = find_tl(${luaStr(importedTimelineId)})
+if not tl then error("RLB_smoke_import not found by unique id") end
+local deleted = mp:DeleteTimelines({ tl })
+local smoke_tl = find_tl(${luaStr(st.smokeId)})
+local restored = smoke_tl and project:SetCurrentTimeline(smoke_tl)
+return { deleted = deleted, restored = restored }`);
+        expect(r.deleted === true, `DeleteTimelines returned ${JSON.stringify(r.deleted)}`);
+        expect(r.restored === true, `SetCurrentTimeline(${SMOKE_TIMELINE}) returned ${JSON.stringify(r.restored)}`);
+        return `deleted RLB_smoke_import, ${SMOKE_TIMELINE} current again`;
+      });
+    }
 
     await check('duplicate_timeline refuses without confirm', async () => {
       const r = await call('duplicate_timeline', { new_name: `${SMOKE_TIMELINE}-dup` });

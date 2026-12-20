@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 32 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 33 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -25,6 +25,7 @@ import {
   duplicateTimelineSnippet,
   findClipSnippet,
   importMediaSnippet,
+  importTimelineFileSnippet,
   listClipsSnippet,
   listProjectsSnippet,
   listTimelinesSnippet,
@@ -84,6 +85,7 @@ export const TOOL_NAMES = [
   'add_markers_batch',
   'find_clip',
   'set_timeline_format',
+  'import_timeline_file',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -97,7 +99,7 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items and trim_timeline_item also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item and import_timeline_file (unless dry_run is true) also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path.`;
 
@@ -1186,6 +1188,58 @@ export function createServer(deps: ServerDeps): McpServer {
         if (!confirm) return fail('refused: changing the timeline format needs confirm=true; ask the user, then call again with confirm=true');
         const r = await runSnippet(setTimelineFormatSnippet({ frameRate: frame_rate, width, height }));
         return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 33. import_timeline_file ---------------------------------------------------------------------
+  server.registerTool(
+    'import_timeline_file',
+    {
+      title: 'Import a timeline file',
+      description:
+        "Imports an .otio or .fcpxml file as a new timeline (MediaPool:ImportTimelineFromFile), and reports which items came in linked to a Media Pool clip vs. missing one. Never changes the open project's settings to match the file (set_timeline_format does that, deliberately, if needed). dry_run runs the real import, builds the report, then deletes the timeline again and restores whatever timeline was current, so nothing persists — use it to check a file before committing; it needs no confirm. Without dry_run, adds a permanent, visible timeline to the open project and refuses unless confirm is true.",
+      inputSchema: z.object({
+        file_path: z.string().min(1).max(4000).describe('Absolute path to the .otio or .fcpxml file ("~" is expanded).'),
+        timeline_name: z.string().min(1).max(500).optional().describe('Name for the created timeline. Omit to use whatever name the file/Resolve assigns.'),
+        import_source_clips: z.boolean().default(true).describe('Import clips the Media Pool does not already have (default true); false only searches existing Media Pool clips (and source_clips_path, if given) to relink.'),
+        source_clips_path: z.string().min(1).max(4000).optional().describe('Absolute filesystem path to search for source clips if media is inaccessible ("~" is expanded).'),
+        dry_run: z.boolean().default(false).describe('true previews the import (linked/missing report) without leaving any timeline behind; needs no confirm.'),
+        confirm: z.boolean().default(false).describe('Must be true for a non-dry_run import; set it only after the user has agreed to add this timeline.'),
+      }),
+      outputSchema: z.looseObject({
+        dry_run: z.boolean(),
+        name: z.string().optional(),
+        unique_id: z.string().optional(),
+        became_current: z.boolean().optional(),
+        file_path: z.string(),
+        linked_count: z.number(),
+        missing_count: z.number(),
+        linked: z.array(z.string()),
+        missing: z.array(z.string()),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ file_path, timeline_name, import_source_clips, source_clips_path, dry_run, confirm }) =>
+      guard('import_timeline_file', async () => {
+        const file = expandHome(file_path.trim(), config.home, config.platform);
+        if (!path.isAbsolute(file)) return fail(`file_path must be absolute, got ${JSON.stringify(file_path)}`);
+        try {
+          const st = await fsp.stat(file);
+          if (!st.isFile()) return fail(`${file} is not a file`);
+        } catch {
+          return fail(`${file} does not exist`);
+        }
+        let clipsPath: string | undefined;
+        if (source_clips_path !== undefined) {
+          clipsPath = expandHome(source_clips_path.trim(), config.home, config.platform);
+          if (!path.isAbsolute(clipsPath)) return fail(`source_clips_path must be absolute, got ${JSON.stringify(source_clips_path)}`);
+        }
+        if (!dry_run && !confirm) return fail('refused: importing this timeline file needs confirm=true (or dry_run=true to preview without adding anything); ask the user, then call again');
+        const r = await runSnippet(
+          importTimelineFileSnippet(file, { timelineName: timeline_name, importSourceClips: import_source_clips, sourceClipsPath: clipsPath }, dry_run),
+        );
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, linked: asList(r.data['linked']), missing: asList(r.data['missing']) });
       }),
   );
 

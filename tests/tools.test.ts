@@ -1,4 +1,4 @@
-// The 32 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 33 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 32 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 33 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -127,6 +127,7 @@ test('tools/list: exactly the 32 tools, each with title, hints and openWorldHint
       'set_clips_enabled',
       'add_markers_batch',
       'set_timeline_format',
+      'import_timeline_file',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -794,6 +795,66 @@ test('set_timeline_format requires at least one field, refuses without confirm, 
     const ok = structured(await r.client.callTool({ name: 'set_timeline_format', arguments: { width: 1080, confirm: true } }));
     assert.deepEqual(ok['after'], { timelineFrameRate: 25, timelineResolutionWidth: 1080 });
     assert.match(stub.lastCode(), /useCustomSettings = "1", timelineResolutionWidth = "1080"/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('import_timeline_file validates the path before any Lua, refuses without confirm unless dry_run, and reports linked/missing items', async () => {
+  const stub = new StubBridge().reply(
+    {
+      result: {
+        ok: true,
+        dry_run: true,
+        name: 'Montage v1',
+        file_path: '/x/plan.otio',
+        linked_count: 1,
+        missing_count: 1,
+        linked: ['a.mp4'],
+        missing: ['b.mp4'],
+      },
+    },
+    {
+      result: {
+        ok: true,
+        dry_run: false,
+        name: 'Montage v1',
+        unique_id: 't1',
+        became_current: true,
+        file_path: '/x/plan.otio',
+        linked_count: 2,
+        missing_count: 0,
+        linked: ['a.mp4', 'b.mp4'],
+        missing: [],
+      },
+    },
+  );
+  const r = await rig(stub);
+  try {
+    const otioPath = path.join(r.dirs.root, 'plan.otio');
+    await fsp.writeFile(otioPath, '{}');
+
+    const missingFile = await r.client.callTool({ name: 'import_timeline_file', arguments: { file_path: path.join(r.dirs.root, 'nope.otio'), confirm: true } });
+    assert.equal(missingFile.isError, true);
+    assert.match(text(missingFile), /does not exist/);
+    assert.equal(stub.calls.length, 0, 'the missing-file case never reached the bridge');
+
+    const refused = await r.client.callTool({ name: 'import_timeline_file', arguments: { file_path: otioPath } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const dry = structured(await r.client.callTool({ name: 'import_timeline_file', arguments: { file_path: otioPath, dry_run: true } }));
+    assert.equal(dry['dry_run'], true);
+    assert.deepEqual(dry['linked'], ['a.mp4']);
+    assert.deepEqual(dry['missing'], ['b.mp4']);
+    assert.match(stub.lastCode(), /local dry_run = true/);
+
+    const imported = structured(await r.client.callTool({ name: 'import_timeline_file', arguments: { file_path: otioPath, confirm: true, timeline_name: 'Montage v1' } }));
+    assert.equal(imported['missing_count'], 0);
+    assert.match(stub.lastCode(), /timelineName = "Montage v1"/);
+    assert.match(stub.lastCode(), /importSourceClips = true/);
+    assert.match(stub.lastCode(), /setProjectSettings = false/);
   } finally {
     await r.close();
   }

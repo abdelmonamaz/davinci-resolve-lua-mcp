@@ -468,6 +468,66 @@ return { ok = true, source = source_name, name = dup:GetName(), unique_id = dup:
 `;
 }
 
+export interface ImportTimelineFileOptions {
+  timelineName?: string | undefined;
+  importSourceClips: boolean;
+  sourceClipsPath?: string | undefined;
+}
+
+/**
+ * import_timeline_file: MediaPool:ImportTimelineFromFile (measured working on a minimal, hand-
+ * written .otio in docs/api-inventory.md Q2/CLAUDE.md "What this is"; richness beyond a marker-only
+ * document is not measured here). setProjectSettings is always false so a foreign file never
+ * silently changes the open project's settings (use set_timeline_format for that, deliberately).
+ * Walks every track afterward to report which items have a linked MediaPoolItem vs. which do not
+ * (GetMediaPoolItem(), called through pcall since it can throw on some item types). dry_run deletes
+ * the imported timeline again (MediaPool:DeleteTimelines) and restores the previously current
+ * timeline before returning, so nothing persists; otherwise the import is left in place, current.
+ */
+export function importTimelineFileSnippet(filePath: string, options: ImportTimelineFileOptions, dryRun: boolean): string {
+  const fields: string[] = [];
+  if (options.timelineName !== undefined) fields.push(`timelineName = ${luaString(options.timelineName)}`);
+  fields.push(`importSourceClips = ${luaBool(options.importSourceClips)}`);
+  fields.push('setProjectSettings = false');
+  if (options.sourceClipsPath !== undefined) fields.push(`sourceClipsPath = ${luaString(options.sourceClipsPath)}`);
+  return `${PRELUDE}local mp = project:GetMediaPool()
+if not mp then return { ok = false, error = "GetMediaPool returned nil" } end
+local file_path = ${luaString(filePath)}
+local prev_tl = project:GetCurrentTimeline()
+local tl = mp:ImportTimelineFromFile(file_path, { ${fields.join(', ')} })
+if not tl then
+  return { ok = false, error = "ImportTimelineFromFile returned nil: the file may not exist, be unreadable, or be an unsupported/invalid OTIO or FCPXML document", file_path = file_path }
+end
+local cur = project:GetCurrentTimeline()
+local became_current = (cur ~= nil) and (cur:GetUniqueId() == tl:GetUniqueId())
+local track_types = { "video", "audio", "subtitle" }
+local linked, missing = {}, {}
+for t = 1, #track_types do
+  local tt = track_types[t]
+  local track_count = tl:GetTrackCount(tt) or 0
+  for idx = 1, track_count do
+    local items = tl:GetItemListInTrack(tt, idx) or {}
+    for i = 1, #items do
+      local okm, mpi = pcall(function() return items[i]:GetMediaPoolItem() end)
+      local name = items[i]:GetName()
+      if okm and mpi then linked[#linked + 1] = name else missing[#missing + 1] = name end
+    end
+  end
+end
+local name, unique_id = tl:GetName(), tl:GetUniqueId()
+local dry_run = ${luaBool(dryRun)}
+if dry_run then
+  mp:DeleteTimelines({ tl })
+  if prev_tl then project:SetCurrentTimeline(prev_tl) end
+  unique_id = nil
+  became_current = false
+end
+return { ok = true, dry_run = dry_run, name = name, unique_id = unique_id,
+  became_current = became_current, file_path = file_path,
+  linked_count = #linked, missing_count = #missing, linked = linked, missing = missing }
+`;
+}
+
 export interface TimelineCustomSettings {
   frameRate?: number | undefined;
   width?: number | undefined;
@@ -1055,6 +1115,8 @@ export function allSnippetSamples(): Record<string, string> {
     renderStatus: renderStatusSnippet('abc-123'),
     backupProject: backupProjectSnippet('/Users/x/out "dir"'),
     duplicateTimeline: duplicateTimelineSnippet('Montage "v2"\n'),
+    importTimelineFile: importTimelineFileSnippet('/Users/x/out "dir"/plan.otio', { timelineName: 'Montage "v1"\n', importSourceClips: true, sourceClipsPath: '/Users/x/footage' }, false),
+    importTimelineFileDryRun: importTimelineFileSnippet('/tmp/plan.fcpxml', { importSourceClips: false }, true),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

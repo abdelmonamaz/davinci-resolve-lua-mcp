@@ -304,3 +304,30 @@ inhabituelle dès la création — mais ceci n'est qu'une observation sur un seu
 une règle générale ; l'outil traite dans tous les cas un refus (`SetSettings` renvoie `false`) comme
 un résultat d'erreur propre (`isError`), jamais une exception. Requiert `confirm=true` comme
 `create_timeline`/`duplicate_timeline` puisqu'il change un réglage visible et permanent du projet.
+
+## Phase 4 (import_timeline_file)
+
+Réutilise `MediaPool:ImportTimelineFromFile`, déjà mesuré fonctionnel par le pont lui-même en 0.4.0
+sur un `.otio` écrit à la main (voir CLAUDE.md « What this is »), mais ici pour une vraie timeline
+de montage plutôt que pour le canal de requête interne. **Mesuré en direct** sur `New Project 1` :
+importer un `.otio` minimal (un `Stack`/`Track` vide, sans clip ni marqueur, écrit à la main comme le
+pont) avec `dry_run = true` réussit, ne laisse **aucune** timeline dans le projet après coup
+(`MediaPool:DeleteTimelines` puis `Project:SetCurrentTimeline` pour restaurer la timeline qui était
+courante avant l'import — exactement la même technique que celle du pont pour lire `next.otio`), et
+`list_timelines` confirme bien l'absence de la timeline importée et que la timeline courante est
+restaurée. Sans `dry_run`, avec `confirm = true`, l'import crée réellement une nouvelle timeline,
+mesurée **devenir courante** (comme `ImportTimelineFromFile` dans le pont), listée par
+`list_timelines` avec son propre `unique_id`. Le rapport « clips liés/manquants » parcourt chaque
+piste (`GetItemListInTrack`) et teste `TimelineItem:GetMediaPoolItem()` par `pcall` ; non mesuré sur
+un fichier contenant de vrais clips référencés par chemin (seul un document vide a été testé dans
+cette session — mesurer ce cas avec un vrai `edit_plan`/`.otio` produit par `[B]` reste à faire).
+`setProjectSettings` est toujours mis à `false` : un fichier étranger ne doit jamais changer les
+réglages du projet ouvert (c'est le rôle explicite, séparé, de `set_timeline_format`).
+
+**Bug trouvé par cette mesure en direct** (corrigé avant de documenter, pas une limite de l'API) :
+la première version du snippet encodait `unique_id`/`became_current` avec l'idiome Lua
+`cond and nil_or_false_value or fallback`, qui ne marche jamais quand la valeur du bras `then` est
+`nil` ou `false` — Lua retombe alors systématiquement sur le `fallback`, donc `dry_run = true`
+renvoyait quand même le `unique_id` de la timeline déjà supprimée. Le smoke test en direct (pas les
+tests unitaires, qui ne passent jamais par le vrai pont) l'a détecté immédiatement. Corrigé en
+réaffectant de vraies variables locales dans un `if dry_run then ... end` plutôt qu'en ternaire.
