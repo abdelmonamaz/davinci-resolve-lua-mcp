@@ -103,6 +103,7 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `create_timeline` | Creates a new, empty timeline and makes it current, optionally with a custom frame rate and/or resolution | `name`; `frame_rate`, `width`, `height` (all optional); `confirm` must be `true` | writes |
 | `get_timeline_settings` | Frame rate, resolution (edit and output) and colour science/colour space settings for the current timeline and the project, side by side | none | read-only |
 | `undo_hint` | The last `backup_project` call this session and how to restore it by hand; Resolve has no scripting undo API | none | read-only |
+| `capture_frame` | Exports the current frame as a still image, optionally seeking the timeline to a timecode first | `output_path` (absolute; parent directory must exist); `timecode` (optional) | writes |
 
 Every tool declares its access hints to the client. `delete_markers` refuses without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
@@ -296,7 +297,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 20 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 21 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

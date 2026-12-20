@@ -1,4 +1,4 @@
-// The 20 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 21 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 20 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 21 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -109,7 +109,7 @@ test('tools/list: exactly the 20 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.destructiveHint, false);
     }
     for (const n of ['run_lua', 'delete_markers']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
-    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline']) {
+    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
     }
@@ -433,6 +433,40 @@ test('render_current_timeline validates the output directory and file name befor
     assert.match(stub.lastCode(), new RegExp(`TargetDir = "${luaString(r.dirs.root).slice(1, -1).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}", CustomName = "out \\\\"1\\\\""`));
     assert.match(stub.lastCode(), /StartRendering\(\{ job_id \}, false\)/);
     assert.ok((stub.calls[0]?.opts.timeoutMs ?? 0) >= 60_000);
+  } finally {
+    await r.close();
+  }
+});
+
+test('capture_frame validates the parent directory, seeks when a timecode is given, and reports Lua-side refusals', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: true, timeline: 'TL', timecode: '01:00:00:00', file_path: '/x/still.png' } },
+    { result: { ok: true, timeline: 'TL', seek_applied: true, timecode: '01:00:00:12', file_path: '/x/still2.png' } },
+    { result: { ok: false, error: 'SetCurrentTimecode returned false: the timecode is outside the timeline or not in its format (frame rate, drop-frame)' } },
+  );
+  const r = await rig(stub);
+  try {
+    const rel = await r.client.callTool({ name: 'capture_frame', arguments: { output_path: 'still.png' } });
+    assert.equal(rel.isError, true);
+    assert.match(text(rel), /absolute path/);
+
+    const missingDir = await r.client.callTool({ name: 'capture_frame', arguments: { output_path: path.join(r.dirs.root, 'nope', 'still.png') } });
+    assert.equal(missingDir.isError, true);
+    assert.match(text(missingDir), /does not exist/);
+    assert.equal(stub.calls.length, 0, 'the missing-directory case never reached the bridge');
+
+    const noSeek = structured(await r.client.callTool({ name: 'capture_frame', arguments: { output_path: path.join(r.dirs.root, 'still.png') } }));
+    assert.equal(noSeek['file_path'], '/x/still.png');
+    assert.match(stub.lastCode(), /ExportCurrentFrameAsStill\(/);
+    assert.ok(!stub.lastCode().includes('SetCurrentTimecode'), 'no seek when no timecode is given');
+
+    const seeked = structured(await r.client.callTool({ name: 'capture_frame', arguments: { output_path: path.join(r.dirs.root, 'still2.png'), timecode: '01:00:00:12' } }));
+    assert.equal(seeked['seek_applied'], true);
+    assert.match(stub.lastCode(), /SetCurrentTimecode\("01:00:00:12"\)/);
+
+    const badTimecode = await r.client.callTool({ name: 'capture_frame', arguments: { output_path: path.join(r.dirs.root, 'still3.png'), timecode: '99:99:99:99' } });
+    assert.equal(badTimecode.isError, true);
+    assert.match(text(badTimecode), /outside the timeline/);
   } finally {
     await r.close();
   }

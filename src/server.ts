@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 20 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 21 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -13,6 +13,7 @@ import type { Logger } from './log.js';
 import {
   addMarkerSnippet,
   backupProjectSnippet,
+  captureFrameSnippet,
   createTimelineSnippet,
   deleteMarkersSnippet,
   duplicateTimelineSnippet,
@@ -57,6 +58,7 @@ export const TOOL_NAMES = [
   'create_timeline',
   'get_timeline_settings',
   'undo_hint',
+  'capture_frame',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -766,6 +768,36 @@ export function createServer(deps: ServerDeps): McpServer {
           }),
         ),
       ),
+  );
+
+  // 21. capture_frame -------------------------------------------------------------------------
+  server.registerTool(
+    'capture_frame',
+    {
+      title: 'Capture the current frame as a still',
+      description:
+        'Exports the current frame of the current timeline as a still image (Project:ExportCurrentFrameAsStill) to an existing, writable path, optionally seeking the timeline to a timecode first (Timeline:SetCurrentTimecode). Only .png is measured working; it may overwrite an existing file at output_path. Lets Claude look at a point on the timeline instead of only reading its structure.',
+      inputSchema: z.object({
+        output_path: z.string().min(1).max(4000).describe('Absolute file path to write the still to ("~" is expanded); the parent directory must already exist. ".png" is the measured-working extension.'),
+        timecode: z.string().min(1).max(32).optional().describe('Timecode to seek to first, in the current timeline\'s own format, e.g. "01:00:00:12" (get_timeline_items or run_lua\'s tl:GetCurrentTimecode()/GetStartTimecode() show the format in use). Omit to capture wherever the playhead already is.'),
+      }),
+      outputSchema: z.looseObject({ file_path: z.string(), timeline: z.string(), timecode: z.string().optional(), seek_applied: z.boolean().optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ output_path, timecode }) =>
+      guard('capture_frame', async () => {
+        const file = expandHome(output_path.trim(), config.home, config.platform);
+        if (!path.isAbsolute(file)) return fail(`output_path must be an absolute path, got ${JSON.stringify(output_path)}`);
+        const dir = path.dirname(file);
+        try {
+          const st = await fsp.stat(dir);
+          if (!st.isDirectory()) return fail(`the parent directory ${dir} is not a directory`);
+        } catch {
+          return fail(`the parent directory ${dir} does not exist; create it first (the server never creates directories)`);
+        }
+        const r = await runSnippet(captureFrameSnippet(file, timecode));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
   );
 
   return server;

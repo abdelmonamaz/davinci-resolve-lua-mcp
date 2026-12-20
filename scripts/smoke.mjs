@@ -50,7 +50,7 @@ const TOOL_NAMES = [
   'list_media_pool_clips', 'get_timeline_items', 'add_marker', 'delete_markers',
   'set_current_timeline', 'open_project', 'render_current_timeline', 'get_render_status',
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
-  'get_timeline_settings', 'undo_hint',
+  'get_timeline_settings', 'undo_hint', 'capture_frame',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -244,7 +244,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 20 tools', async () => {
+  await check('tools/list has the 21 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -492,6 +492,42 @@ return r`);
       return `${via}; video items ${r.before} -> ${r.path === 'generator' ? r.after_generator : r.after_clip}; frames ${r.start_frame}..${r.end_frame}; generator call ${gen}`;
     });
     const hasContent = content !== 'none';
+
+    if (hasContent) {
+      await check('capture_frame writes a still image', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-capture-'));
+        try {
+          const file = join(dir, 'still.png');
+          const r = await call('capture_frame', { output_path: file }, 60);
+          expect(!r.isError, r.data.error ?? r.text);
+          expect(existsSync(file), `no file at ${JSON.stringify(file)}`);
+          expect(r.data.timeline === SMOKE_TIMELINE, `timeline ${JSON.stringify(r.data.timeline)}`);
+          return `${r.data.file_path} at timecode ${r.data.timecode}`;
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
+      await check('capture_frame seeks to a timecode first', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-capture-'));
+        try {
+          const file = join(dir, 'still.png');
+          const startTc = await lua(`${LUA_PRELUDE}local id = ${luaStr(st.smokeId)}
+local tl = find_tl(id)
+if not tl then error("bridge-smoke not found by unique id") end
+return tl:GetStartTimecode()`);
+          const r = await call('capture_frame', { output_path: file, timecode: startTc }, 60);
+          expect(!r.isError, r.data.error ?? r.text);
+          expect(r.data.seek_applied === true && r.data.timecode === startTc, `seek_applied ${r.data.seek_applied}, timecode ${JSON.stringify(r.data.timecode)}, expected ${JSON.stringify(startTc)}`);
+          expect(existsSync(file), `no file at ${JSON.stringify(file)}`);
+          return `seeked to ${startTc}, ${r.data.file_path}`;
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    } else {
+      line('SKIP', 'capture_frame', `no content on ${SMOKE_TIMELINE}`);
+    }
 
     let markersAdded = 0;
     const addMarker = (frame, name) => call('add_marker', { frame, color: 'Blue', name, note: SMOKE_TIMELINE, duration: 1 });

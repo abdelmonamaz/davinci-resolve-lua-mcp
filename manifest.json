@@ -92,7 +92,8 @@
     { "name": "duplicate_timeline", "description": "Duplicate the current timeline under a new name; requires confirm=true." },
     { "name": "create_timeline", "description": "Create a new, empty timeline, optionally with a custom frame rate and resolution; requires confirm=true." },
     { "name": "get_timeline_settings", "description": "Frame rate, resolution and colour science/colour space settings for the current timeline and the project, side by side." },
-    { "name": "undo_hint", "description": "The last backup_project call this session and how to restore it; Resolve has no scripting undo API." }
+    { "name": "undo_hint", "description": "The last backup_project call this session and how to restore it; Resolve has no scripting undo API." },
+    { "name": "capture_frame", "description": "Export the current frame of the current timeline as a still image, optionally seeking to a timecode first." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

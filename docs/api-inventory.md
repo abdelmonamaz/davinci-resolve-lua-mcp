@@ -182,3 +182,13 @@ soit nécessaire de demander un fichier à l'utilisateur.
 
 Aucun de ces trois points ne bloque le début de la Phase 1 (`backup_project`, `duplicate_timeline`,
 `create_timeline`, `get_timeline_settings`), qui n'a besoin d'aucune des réponses Q1 à Q6.
+
+## Phase 2 (capture) : mesure complémentaire
+
+`Timeline:SetCurrentTimecode(timecode)` (pyi:3349), utilisé par le nouvel outil `capture_frame` pour
+se positionner avant un `ExportCurrentFrameAsStill` (Q1), **mesuré fonctionnel en direct** : appelé
+avec `tl:GetStartTimecode()` sur la timeline de test, renvoie `true`, et `GetCurrentTimecode()`
+confirme ensuite le nouveau positionnement avant l'export du fichier `.png`. Aucune conversion
+image/timecode n'est faite côté serveur : l'appelant fournit directement une timecode dans le format
+de la timeline (obtenu par exemple via `get_timeline_items` ou `tl:GetStartTimecode()`/
+`GetCurrentTimecode()` en `run_lua`), ce qui évite d'avoir à gérer le drop-frame ici.

@@ -490,6 +490,29 @@ return { ok = true, timeline = tl:GetName(), timeline_unique_id = tl:GetUniqueId
 `;
 }
 
+/**
+ * capture_frame: exports the current frame as a still image (Project:ExportCurrentFrameAsStill,
+ * measured working on .png in docs/api-inventory.md Q1), optionally seeking the current timeline
+ * to a given timecode first (Timeline:SetCurrentTimecode). Lets Claude look at a point on the
+ * timeline instead of only reading its structure.
+ */
+export function captureFrameSnippet(outputPath: string, timecode: string | undefined): string {
+  const seekBlock =
+    timecode !== undefined
+      ? `local applied = tl:SetCurrentTimecode(${luaString(timecode)})
+if not applied then return { ok = false, error = "SetCurrentTimecode returned false: the timecode is outside the timeline or not in its format (frame rate, drop-frame)" } end
+r.seek_applied = true
+`
+      : '';
+  return `${PRELUDE}${NEED_TIMELINE}local r = { ok = true, timeline = tl:GetName() }
+${seekBlock}r.timecode = tl:GetCurrentTimecode()
+local wrote = project:ExportCurrentFrameAsStill(${luaString(outputPath)})
+if not wrote then return { ok = false, error = "ExportCurrentFrameAsStill returned false: try a .png path (the only extension measured working) in a writable, existing directory" } end
+r.file_path = ${luaString(outputPath)}
+return r
+`;
+}
+
 /** Every snippet with representative arguments, for the syntax-check test. */
 export function allSnippetSamples(): Record<string, string> {
   return {
@@ -514,5 +537,7 @@ export function allSnippetSamples(): Record<string, string> {
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),
+    captureFrame: captureFrameSnippet('/Users/x/out "dir"/still.png', undefined),
+    captureFrameAtTimecode: captureFrameSnippet('/tmp/still.png', '01:00:00:12'),
   };
 }
