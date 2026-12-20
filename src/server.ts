@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 31 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 32 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -38,6 +38,7 @@ import {
   setClipPropertiesSnippet,
   setClipsEnabledSnippet,
   setCurrentTimelineSnippet,
+  setTimelineFormatSnippet,
   statusSnippet,
   timelineItemsSnippet,
   timelineSettingsSnippet,
@@ -82,6 +83,7 @@ export const TOOL_NAMES = [
   'set_clips_enabled',
   'add_markers_batch',
   'find_clip',
+  'set_timeline_format',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -95,7 +97,7 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items and trim_timeline_item also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path.`;
 
@@ -1159,6 +1161,31 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = await runSnippet(findClipSnippet(query, mode, limit));
         if ('result' in r) return r.result;
         return ok({ ...r.data, clips: asList(r.data['clips']) });
+      }),
+  );
+
+  // 32. set_timeline_format ----------------------------------------------------------------------
+  server.registerTool(
+    'set_timeline_format',
+    {
+      title: 'Set the current timeline\'s format',
+      description:
+        'Changes the current timeline\'s frame rate and/or resolution (Timeline:SetSettings, the same call create_timeline makes at creation time) and returns the relevant settings before and after. For a vertical/square variant pass width/height directly (e.g. 1080x1920 for 9:16, 1080x1080 for 1:1, 1080x1350 for 4:5); this does not reframe existing clips, only the timeline\'s canvas. Resolve can refuse a frame rate or resolution it does not accept for the project (SetSettings returns false, not an exception). Adds a permanent, visible change to the open project: refuses unless confirm is true.',
+      inputSchema: z.object({
+        frame_rate: z.number().positive().max(1000).optional().describe('Frame rate, e.g. 23.976, 25, 29.97. Omit to leave it unchanged.'),
+        width: z.int().min(1).max(100_000).optional().describe('Resolution width in pixels. Omit to leave it unchanged.'),
+        height: z.int().min(1).max(100_000).optional().describe('Resolution height in pixels. Omit to leave it unchanged.'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to the change.'),
+      }),
+      outputSchema: z.looseObject({ timeline: z.string(), before: anyRecord.optional(), after: anyRecord.optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ frame_rate, width, height, confirm }) =>
+      guard('set_timeline_format', async () => {
+        if (frame_rate === undefined && width === undefined && height === undefined) return fail('frame_rate, width or height (at least one) must be given');
+        if (!confirm) return fail('refused: changing the timeline format needs confirm=true; ask the user, then call again with confirm=true');
+        const r = await runSnippet(setTimelineFormatSnippet({ frameRate: frame_rate, width, height }));
+        return 'result' in r ? r.result : ok(r.data);
       }),
   );
 

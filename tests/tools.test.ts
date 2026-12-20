@@ -1,4 +1,4 @@
-// The 31 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 32 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 31 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 32 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -126,6 +126,7 @@ test('tools/list: exactly the 31 tools, each with title, hints and openWorldHint
       'set_clip_color',
       'set_clips_enabled',
       'add_markers_batch',
+      'set_timeline_format',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -764,6 +765,35 @@ test('find_clip walks every bin recursively, defaults to filename mode, and send
     assert.equal(byTc['total'], 0);
     assert.match(stub.lastCode(), /mode = "start_tc"/);
     assert.match(stub.lastCode(), /p\["Start TC"\] == query_raw/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('set_timeline_format requires at least one field, refuses without confirm, and surfaces a SetSettings refusal', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'SetSettings returned false: the project may reject this frame rate or resolution', timeline: 'TL', before: { timelineFrameRate: 25 } } },
+    { result: { ok: true, timeline: 'TL', before: { timelineFrameRate: 25, timelineResolutionWidth: 1920 }, after: { timelineFrameRate: 25, timelineResolutionWidth: 1080 } } },
+  );
+  const r = await rig(stub);
+  try {
+    const noFields = await r.client.callTool({ name: 'set_timeline_format', arguments: {} });
+    assert.equal(noFields.isError, true);
+    assert.match(text(noFields), /at least one/);
+    assert.equal(stub.calls.length, 0, 'validation error never reaches the bridge');
+
+    const refused = await r.client.callTool({ name: 'set_timeline_format', arguments: { width: 1080 } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const rejected = await r.client.callTool({ name: 'set_timeline_format', arguments: { width: 1080, confirm: true } });
+    assert.equal(rejected.isError, true);
+    assert.match(text(rejected), /SetSettings returned false/);
+
+    const ok = structured(await r.client.callTool({ name: 'set_timeline_format', arguments: { width: 1080, confirm: true } }));
+    assert.deepEqual(ok['after'], { timelineFrameRate: 25, timelineResolutionWidth: 1080 });
+    assert.match(stub.lastCode(), /useCustomSettings = "1", timelineResolutionWidth = "1080"/);
   } finally {
     await r.close();
   }

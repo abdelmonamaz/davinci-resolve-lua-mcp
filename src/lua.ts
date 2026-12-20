@@ -533,6 +533,37 @@ return { ok = true, timeline = tl:GetName(), timeline_unique_id = tl:GetUniqueId
 }
 
 /**
+ * set_timeline_format: Timeline:SetSettings({ useCustomSettings = "1", ... }) on the current
+ * timeline (the same call create_timeline makes at creation time, reused here to change an
+ * existing one); returns the timeline's settings before and after. Measured in create_timeline's
+ * own probe: Resolve can refuse a frame rate/resolution it does not accept for the project
+ * (SetSettings returns false, not an exception), so the caller must check settings_applied.
+ */
+export function setTimelineFormatSnippet(settings: TimelineCustomSettings): string {
+  const fields: string[] = [];
+  if (settings.frameRate !== undefined) fields.push(`timelineFrameRate = ${luaNumber(settings.frameRate)}`);
+  if (settings.width !== undefined) fields.push(`timelineResolutionWidth = ${luaString(String(settings.width))}`);
+  if (settings.height !== undefined) fields.push(`timelineResolutionHeight = ${luaString(String(settings.height))}`);
+  return `${PRELUDE}${NEED_TIMELINE}local keys = ${luaStringList(TIMELINE_SETTINGS_KEYS)}
+local function pick(t)
+  local out = {}
+  for i = 1, #keys do
+    local k = keys[i]
+    if t[k] ~= nil then out[k] = t[k] end
+  end
+  return out
+end
+local before = pick(tl:GetSettings() or {})
+local applied = tl:SetSettings({ useCustomSettings = "1", ${fields.join(', ')} })
+if not applied then
+  return { ok = false, error = "SetSettings returned false: the project may reject this frame rate or resolution", timeline = tl:GetName(), before = before }
+end
+local after = pick(tl:GetSettings() or {})
+return { ok = true, timeline = tl:GetName(), before = before, after = after }
+`;
+}
+
+/**
  * capture_frame: exports the current frame as a still image (Project:ExportCurrentFrameAsStill,
  * measured working on .png in docs/api-inventory.md Q1), optionally seeking the current timeline
  * to a given timecode first (Timeline:SetCurrentTimecode). Lets Claude look at a point on the
@@ -1027,6 +1058,8 @@ export function allSnippetSamples(): Record<string, string> {
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),
+    setTimelineFormat: setTimelineFormatSnippet({ frameRate: 29.97, width: 1080, height: 1920 }),
+    setTimelineFormatSingle: setTimelineFormatSnippet({ width: 1080 }),
     captureFrame: captureFrameSnippet('/Users/x/out "dir"/still.png', undefined),
     captureFrameAtTimecode: captureFrameSnippet('/tmp/still.png', '01:00:00:12'),
     createBinRoot: createBinSnippet('B-roll "v2"', []),

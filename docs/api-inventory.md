@@ -289,3 +289,18 @@ jamais interprétés), avec le bon `bin_path` reconstruit pendant la récursion.
 compare `GetClipProperty("Start TC")` à une chaîne exacte (`.pyi` ligne ~232, format
 `"01:00:00:00"`) ; non mesuré plus en détail dans cette session (aucun clip de test n'a une valeur
 Start TC distincte de zéro à comparer). Outil en lecture seule, sans garde `confirm`.
+
+## Phase 4 (set_timeline_format)
+
+Réutilise `Timeline:SetSettings({ useCustomSettings = "1", ... })`, déjà mesuré par `create_timeline`
+(159 clés, Phase 0) mais appliqué ici à une timeline **existante** plutôt qu'à la création. **Mesuré
+en direct** sur le projet de test (`New Project 1`, 25 fps, 1920×1080) : changer la résolution de la
+timeline `bridge-smoke` à 1280×720 **en gardant le même frame rate** a réussi (`SetSettings` a
+renvoyé `true`, `useCustomSettings` passe à `"1"` dans `after`), alors que `create_timeline` avec
+23.976 fps **et** 3840×2160 avait été refusé par Resolve au moment de la création (voir la section
+Phase 1/4 plus bas pour ce refus antérieur). Fait notable : Resolve semble accepter plus facilement
+un changement de résolution seul sur une timeline déjà créée qu'une combinaison fps+résolution
+inhabituelle dès la création — mais ceci n'est qu'une observation sur un seul projet de test, pas
+une règle générale ; l'outil traite dans tous les cas un refus (`SetSettings` renvoie `false`) comme
+un résultat d'erreur propre (`isError`), jamais une exception. Requiert `confirm=true` comme
+`create_timeline`/`duplicate_timeline` puisqu'il change un réglage visible et permanent du projet.

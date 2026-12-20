@@ -52,7 +52,7 @@ const TOOL_NAMES = [
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
-  'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip',
+  'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -250,7 +250,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 31 tools', async () => {
+  await check('tools/list has the 32 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -498,6 +498,18 @@ return r`);
       return `${via}; video items ${r.before} -> ${r.path === 'generator' ? r.after_generator : r.after_clip}; frames ${r.start_frame}..${r.end_frame}; generator call ${gen}`;
     });
     const hasContent = content !== 'none';
+
+    await check('set_timeline_format refuses without confirm', async () => {
+      const r = await call('set_timeline_format', { width: 1280, height: 720 });
+      expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+      expect(/confirm/i.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      return String(r.data.error);
+    });
+    await check(`set_timeline_format on ${SMOKE_TIMELINE} (measurement: Resolve may accept or refuse 1280x720)`, async () => {
+      const r = await call('set_timeline_format', { width: 1280, height: 720, confirm: true });
+      if (r.isError) return new Info(`Resolve refused the resolution change: ${r.data.error}`);
+      return `before ${JSON.stringify(r.data.before)} -> after ${JSON.stringify(r.data.after)}`;
+    });
 
     if (hasContent) {
       await check('capture_frame writes a still image', async () => {

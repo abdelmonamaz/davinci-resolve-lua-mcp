@@ -103,7 +103,8 @@
     { "name": "set_clip_color", "description": "Set or clear the colour tag of one or more timeline items, found by unique id." },
     { "name": "set_clips_enabled", "description": "Enable or disable one or more timeline items, found by unique id." },
     { "name": "add_markers_batch", "description": "Add several markers to the current timeline in one call; one bad frame fails only that marker." },
-    { "name": "find_clip", "description": "Search every Media Pool bin recursively for clips by filename substring or exact Start TC." }
+    { "name": "find_clip", "description": "Search every Media Pool bin recursively for clips by filename substring or exact Start TC." },
+    { "name": "set_timeline_format", "description": "Change the current timeline's frame rate and/or resolution; requires confirm=true." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]
