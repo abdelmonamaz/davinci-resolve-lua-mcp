@@ -54,6 +54,7 @@ const TOOL_NAMES = [
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
+  'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -267,7 +268,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 35 tools', async () => {
+  await check('tools/list has the 42 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -621,6 +622,18 @@ return r`);
       expect(/already narrower than or equal/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
     });
 
+    await check('list_luts finds LUT files under the system/user folders, with query filtering and pagination', async () => {
+      const r = await call('list_luts', {});
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(typeof r.data.system_dir_exists === 'boolean', `system_dir_exists ${r.data.system_dir_exists}`);
+      expect(typeof r.data.user_dir_exists === 'boolean', `user_dir_exists ${r.data.user_dir_exists}`);
+      expect(Array.isArray(r.data.luts), `luts ${JSON.stringify(r.data.luts)}`);
+      expect(r.data.total >= r.data.luts.length, `total ${r.data.total} < returned ${r.data.luts.length}`);
+      const noMatch = await call('list_luts', { query: 'RLB_no_such_lut_xyz' });
+      expect(noMatch.data.total === 0, `expected 0, got ${noMatch.data.total}`);
+      return `system_dir_exists ${r.data.system_dir_exists} (${r.data.luts.length}/${r.data.total} returned), user_dir_exists ${r.data.user_dir_exists}`;
+    });
+
     if (hasContent) {
       await check('capture_frame writes a still image', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-capture-'));
@@ -803,6 +816,79 @@ return tl:GetStartTimecode()`);
         expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
         expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
       });
+
+      await check('apply_cdl sets slope/offset/power/saturation on node 1, echoed back as CDL-formatted strings, then resets to identity', async () => {
+        const r = await call('apply_cdl', {
+          unique_ids: [appendedItemId], node_index: 1,
+          slope: [1.1, 0.9, 1.0], offset: [0.05, 0, -0.02], power: [1, 1, 1], saturation: 1.1,
+        });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(JSON.stringify(r.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(r.data.changed)}`);
+        expect(r.data.slope === '1.100000 0.900000 1.000000', `slope ${r.data.slope}`);
+        const identity = await call('apply_cdl', { unique_ids: [appendedItemId], node_index: 1, slope: [1, 1, 1], offset: [0, 0, 0], power: [1, 1, 1], saturation: 1 });
+        expect(!identity.isError, identity.data.error ?? identity.text);
+        return `node 1 CDL set to slope ${r.data.slope}, saturation ${r.data.saturation}, then reset to identity`;
+      });
+
+      let smokeLut;
+      await check('apply_lut finds a LUT via list_luts and sets/clears it on node 1, or skips if none is installed', async () => {
+        const found = await call('list_luts', { limit: 1 });
+        if (found.isError || found.data.luts.length === 0) return new Info('no LUT installed on this machine to test with');
+        smokeLut = found.data.luts[0].path;
+        const r = await call('apply_lut', { unique_ids: [appendedItemId], node_index: 1, lut_path: smokeLut });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(JSON.stringify(r.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(r.data.changed)}`);
+        const cleared = await call('apply_lut', { unique_ids: [appendedItemId], node_index: 1, lut_path: '' });
+        expect(!cleared.isError, cleared.data.error ?? cleared.text);
+        return `applied then cleared ${JSON.stringify(smokeLut)}`;
+      });
+      await check('apply_lut surfaces an out-of-range node_index as a per-item failure, not an error', async () => {
+        const r = await call('apply_lut', { unique_ids: [appendedItemId], node_index: 99, lut_path: '' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.failed.length === 1, `failed ${JSON.stringify(r.data.failed)}`);
+        expect(/does not exist/.test(r.data.failed[0].error), `error ${JSON.stringify(r.data.failed[0])}`);
+      });
+
+      await check('manage_grade_versions lists, adds a version, loads back to the baseline, then deletes the added one', async () => {
+        const list0 = await call('manage_grade_versions', { unique_id: appendedItemId, action: 'list' });
+        expect(!list0.isError, list0.data.error ?? list0.text);
+        const baseline = list0.data.versions[0];
+        const added = await call('manage_grade_versions', { unique_id: appendedItemId, action: 'add', version_name: 'RLB_smoke_version' });
+        expect(!added.isError, added.data.error ?? added.text);
+        expect(added.data.versions.includes('RLB_smoke_version'), `versions ${JSON.stringify(added.data.versions)}`);
+        // Measured (docs/api-inventory.md, Phase 5): DeleteVersionByName fails on the currently
+        // active/loaded version, so load a different one first.
+        const loadedBack = await call('manage_grade_versions', { unique_id: appendedItemId, action: 'load', version_name: baseline });
+        expect(!loadedBack.isError, loadedBack.data.error ?? loadedBack.text);
+        const deleted = await call('manage_grade_versions', { unique_id: appendedItemId, action: 'delete', version_name: 'RLB_smoke_version' });
+        expect(!deleted.isError, deleted.data.error ?? deleted.text);
+        expect(!deleted.data.versions.includes('RLB_smoke_version'), `versions still has it: ${JSON.stringify(deleted.data.versions)}`);
+        return `added, loaded back to ${JSON.stringify(baseline)}, deleted`;
+      });
+
+      await check('copy_grade copies the appended item onto the overlay item', async () => {
+        const r = await call('copy_grade', { source_unique_id: appendedItemId, target_unique_ids: [overlayItemId] });
+        expect(!r.isError, r.data.error ?? r.text);
+        return `copied onto ${JSON.stringify(r.data.target_unique_ids)}`;
+      });
+
+      await check('apply_look: ApplyGradeFromDRX on a missing .drx path (measurement)', async () => {
+        const r = await call('apply_look', { unique_ids: [appendedItemId], drx_path: '/RLB/no/such/look.drx', grade_mode: 'none', keyframe_mode: 'ALL' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.failed.length === 1, `failed ${JSON.stringify(r.data.failed)}`);
+        expect(r.data.failed[0].error === 'ApplyGradeFromDRX returned false', `error ${JSON.stringify(r.data.failed[0])}`);
+        return 'a missing .drx path is a clean per-item failure, not a throw';
+      });
+
+      await check('reset_grades refuses without confirm, then resets node 1 back to identity', async () => {
+        const refused = await call('reset_grades', { unique_ids: [appendedItemId] });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        const r = await call('reset_grades', { unique_ids: [appendedItemId], confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(JSON.stringify(r.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(r.data.changed)}`);
+      });
+
       await check('delete_timeline_items refuses without confirm, then removes the trimmed item and the overlay from V1', async () => {
         const ids = [appendedItemId, overlayItemId];
         const refused = await call('delete_timeline_items', { unique_ids: ids });

@@ -1,4 +1,4 @@
-// The 35 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 42 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 35 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 42 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -104,11 +104,11 @@ test('tools/list: exactly the 35 tools, each with title, hints and openWorldHint
       assert.ok(!/always|you must|never call/i.test(t.description ?? ''), `${t.name} description describes, it does not instruct`);
     }
     const byName = Object.fromEntries(tools.map((t) => [t.name, t.annotations ?? {}]));
-    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs', 'get_timeline_settings', 'undo_hint', 'find_clip']) {
+    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs', 'get_timeline_settings', 'undo_hint', 'find_clip', 'list_luts']) {
       assert.equal(byName[n]?.readOnlyHint, true, `${n} read-only`);
       assert.equal(byName[n]?.destructiveHint, false);
     }
-    for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items', 'trim_timeline_item']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
+    for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items', 'trim_timeline_item', 'reset_grades']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
     for (const n of [
       'add_marker',
       'set_current_timeline',
@@ -130,6 +130,11 @@ test('tools/list: exactly the 35 tools, each with title, hints and openWorldHint
       'import_timeline_file',
       'add_overlay',
       'set_cinematic_crop',
+      'apply_lut',
+      'apply_cdl',
+      'apply_look',
+      'copy_grade',
+      'manage_grade_versions',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -953,6 +958,170 @@ test('set_cinematic_crop refuses without confirm, refuses a ratio that would not
     assert.deepEqual(native['items_failed'], ['gen1']);
     assert.match(stub.lastCode(), /Scaling = 1/);
     assert.match(stub.lastCode(), /useCustomSettings = "1"/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('list_luts walks the system and per-user LUT folders on disk, filters by query, and paginates', async () => {
+  const lutRoot = await makeTempDirs('rlb-test-lut-');
+  const systemLutDir = path.join(lutRoot.root, 'system-lut');
+  const userLutDir = path.join(lutRoot.root, 'user-lut'); // never created: must report exists:false
+  await fsp.mkdir(path.join(systemLutDir, 'Vendor'), { recursive: true });
+  await fsp.writeFile(path.join(systemLutDir, 'N-Log to Rec709.cube'), '');
+  await fsp.writeFile(path.join(systemLutDir, 'Vendor', 'Look.cube'), '');
+  await fsp.writeFile(path.join(systemLutDir, 'notes.xml'), ''); // not a LUT extension: must be excluded
+  const stub = new StubBridge();
+  const r = await rig(stub, { RLB_SYSTEM_LUT_DIR: systemLutDir, RLB_USER_LUT_DIR: userLutDir });
+  try {
+    const all = structured(await r.client.callTool({ name: 'list_luts', arguments: {} }));
+    assert.equal(all['system_dir_exists'], true);
+    assert.equal(all['user_dir_exists'], false);
+    assert.equal(all['total'], 2);
+    assert.deepEqual((all['luts'] as Array<{ name: string }>).map((l) => l.name).sort(), ['Look.cube', 'N-Log to Rec709.cube']);
+    assert.equal(stub.calls.length, 0, 'list_luts never touches the bridge');
+
+    const filtered = structured(await r.client.callTool({ name: 'list_luts', arguments: { query: 'n-log' } }));
+    assert.equal(filtered['total'], 1);
+
+    const paged = structured(await r.client.callTool({ name: 'list_luts', arguments: { limit: 1 } }));
+    assert.equal((paged['luts'] as unknown[]).length, 1);
+    assert.equal(paged['truncated'], true);
+  } finally {
+    await r.close();
+    await lutRoot.cleanup();
+  }
+});
+
+test('apply_lut applies a LUT by node index, clears it with an empty path, and reports per-item changed/failed', async () => {
+  const stub = new StubBridge().reply(
+    { result: { changed: ['id1'], failed: [{ unique_id: 'id2', error: 'node_index 5 does not exist: this item has 2 node(s)' }], timeline: 'TL', node_index: 1, lut_path: '/luts/n-log.cube' } },
+    { result: { changed: ['id1'], failed: [], timeline: 'TL', node_index: 1, lut_path: '' } },
+  );
+  const r = await rig(stub);
+  try {
+    const applied = structured(await r.client.callTool({ name: 'apply_lut', arguments: { unique_ids: ['id1', 'id2'], node_index: 1, lut_path: '/luts/n-log.cube' } }));
+    assert.deepEqual(applied['changed'], ['id1']);
+    assert.deepEqual(applied['failed'], [{ unique_id: 'id2', error: 'node_index 5 does not exist: this item has 2 node(s)' }]);
+    assert.match(stub.lastCode(), /graph:SetLUT\(node_index, lut_path\)/);
+    assert.match(stub.lastCode(), /lut_path = "\/luts\/n-log\.cube"/);
+
+    const cleared = structured(await r.client.callTool({ name: 'apply_lut', arguments: { unique_ids: ['id1'], node_index: 1, lut_path: '' } }));
+    assert.deepEqual(cleared['changed'], ['id1']);
+    assert.match(stub.lastCode(), /lut_path = ""/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('apply_cdl sends slope/offset/power as CDL-formatted strings and reports per-item changed/failed', async () => {
+  const stub = new StubBridge().reply({
+    result: {
+      changed: ['id1'], failed: [{ unique_id: 'id2', error: 'SetCDL returned false' }],
+      timeline: 'TL', node_index: 2, slope: '1.100000 0.900000 1.000000', offset: '0.050000 0.000000 -0.020000', power: '1.000000 1.000000 1.000000', saturation: 1.1,
+    },
+  });
+  const r = await rig(stub);
+  try {
+    const res = structured(
+      await r.client.callTool({
+        name: 'apply_cdl',
+        arguments: { unique_ids: ['id1', 'id2'], node_index: 2, slope: [1.1, 0.9, 1.0], offset: [0.05, 0, -0.02], power: [1, 1, 1], saturation: 1.1 },
+      }),
+    );
+    assert.deepEqual(res['changed'], ['id1']);
+    assert.deepEqual(res['failed'], [{ unique_id: 'id2', error: 'SetCDL returned false' }]);
+    assert.match(stub.lastCode(), /Slope = "1\.100000 0\.900000 1\.000000"/);
+    assert.match(stub.lastCode(), /Saturation = 1\.1/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('apply_look maps grade_mode to its literal int and keyframe_mode to its measured constant', async () => {
+  const stub = new StubBridge().reply({ result: { changed: ['id1'], failed: [], timeline: 'TL', drx_path: '/looks/cine.drx' } });
+  const r = await rig(stub);
+  try {
+    const res = structured(
+      await r.client.callTool({
+        name: 'apply_look',
+        arguments: { unique_ids: ['id1'], drx_path: '/looks/cine.drx', grade_mode: 'source_timecode', apply_to_all_layers: true, keyframe_mode: 'COLOR' },
+      }),
+    );
+    assert.deepEqual(res['changed'], ['id1']);
+    assert.match(stub.lastCode(), /grade_mode = 1/);
+    assert.match(stub.lastCode(), /apply_to_all_layers = true/);
+    assert.match(stub.lastCode(), /keyframe_mode = 1/);
+    assert.match(stub.lastCode(), /ApplyGradeFromDRX/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('copy_grade copies one source onto multiple targets and surfaces CopyGrades returning false', async () => {
+  const stub = new StubBridge().reply(
+    { result: { source_unique_id: 'src1', target_unique_ids: ['tgt1', 'tgt2'], timeline: 'TL' } },
+    { result: { ok: false, error: 'CopyGrades returned false', source_unique_id: 'src1', target_unique_ids: ['tgt1'] } },
+  );
+  const r = await rig(stub);
+  try {
+    const copied = structured(await r.client.callTool({ name: 'copy_grade', arguments: { source_unique_id: 'src1', target_unique_ids: ['tgt1', 'tgt2'] } }));
+    assert.deepEqual(copied['target_unique_ids'], ['tgt1', 'tgt2']);
+    assert.match(stub.lastCode(), /CopyGrades\(targets\)/);
+
+    const failed = await r.client.callTool({ name: 'copy_grade', arguments: { source_unique_id: 'src1', target_unique_ids: ['tgt1'] } });
+    assert.equal(failed.isError, true);
+    assert.match(text(failed), /CopyGrades returned false/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('manage_grade_versions requires version_name/new_name where the action needs them, maps version_type, and reports the version list', async () => {
+  const stub = new StubBridge().reply(
+    { result: { timeline: 'TL', unique_id: 'id1', action: 'list', versions: ['Version 1'] } },
+    { result: { timeline: 'TL', unique_id: 'id1', action: 'add', version_name: 'naturel', versions: ['Version 1', 'naturel'] } },
+  );
+  const r = await rig(stub);
+  try {
+    const noName = await r.client.callTool({ name: 'manage_grade_versions', arguments: { unique_id: 'id1', action: 'add' } });
+    assert.equal(noName.isError, true);
+    assert.match(text(noName), /version_name is required/);
+    assert.equal(stub.calls.length, 0);
+
+    const noNewName = await r.client.callTool({ name: 'manage_grade_versions', arguments: { unique_id: 'id1', action: 'rename', version_name: 'old' } });
+    assert.equal(noNewName.isError, true);
+    assert.match(text(noNewName), /new_name is required/);
+    assert.equal(stub.calls.length, 0);
+
+    const list = structured(await r.client.callTool({ name: 'manage_grade_versions', arguments: { unique_id: 'id1', action: 'list' } }));
+    assert.deepEqual(list['versions'], ['Version 1']);
+    assert.match(stub.lastCode(), /local version_type = 0/);
+
+    const add = structured(
+      await r.client.callTool({ name: 'manage_grade_versions', arguments: { unique_id: 'id1', action: 'add', version_name: 'naturel', version_type: 'remote' } }),
+    );
+    assert.deepEqual(add['versions'], ['Version 1', 'naturel']);
+    assert.match(stub.lastCode(), /local version_type = 1/);
+    assert.match(stub.lastCode(), /AddVersion\("naturel", version_type\)/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('reset_grades refuses without confirm and resets nodes, reporting per-item changed/failed', async () => {
+  const stub = new StubBridge().reply({ result: { timeline: 'TL', changed: ['id1'], failed: [{ unique_id: 'id2', error: 'ResetAllGrades returned false' }] } });
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({ name: 'reset_grades', arguments: { unique_ids: ['id1', 'id2'] } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0);
+
+    const res = structured(await r.client.callTool({ name: 'reset_grades', arguments: { unique_ids: ['id1', 'id2'], confirm: true } }));
+    assert.deepEqual(res['changed'], ['id1']);
+    assert.deepEqual(res['failed'], [{ unique_id: 'id2', error: 'ResetAllGrades returned false' }]);
+    assert.match(stub.lastCode(), /ResetAllGrades\(\)/);
   } finally {
     await r.close();
   }

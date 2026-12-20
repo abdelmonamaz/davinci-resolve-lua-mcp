@@ -1,9 +1,9 @@
-// createServer(): the McpServer with its instructions and the 35 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 42 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Config } from './config.js';
 import { expandHome, isAsciiPath, TIMEOUT_MAX_S, TIMEOUT_MIN_S } from './config.js';
@@ -54,6 +54,8 @@ import {
 } from './lua.js';
 import type { Envelope } from './channel.js';
 import { BridgeError, START_INSTRUCTION, type Bridge } from './protocol.js';
+import { registerColorTools } from './serverColor.js';
+import { anyRecord, asList, chunkError, errorText, fail, failFrom, isRecord, offsetSchema, ok, parseBinPath, type ToolResult } from './serverSupport.js';
 
 export const SERVER_NAME = 'davinci-resolve-lua-mcp';
 export const SERVER_VERSION = '0.4.0';
@@ -94,6 +96,13 @@ export const TOOL_NAMES = [
   'import_timeline_file',
   'add_overlay',
   'set_cinematic_crop',
+  'list_luts',
+  'apply_lut',
+  'apply_cdl',
+  'apply_look',
+  'copy_grade',
+  'manage_grade_versions',
+  'reset_grades',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -107,11 +116,14 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay and set_cinematic_crop also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop and reset_grades also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.
 
-export type ToolResult = CallToolResult;
+list_luts walks Resolve's system and per-user LUT folders on disk (there is no scripting call to read them back); the per-user folder commonly does not exist until a LUT has been copied there, which is reported as user_dir_exists:false, not an error. apply_lut has no guard against putting an N-Log LUT on a clip that is not N-Log or 10-bit, unlike the plan's eventual probe_media side; judge clip compatibility yourself until that exists. apply_look's grade_mode is a plain literal (0/1/2, not a resolve.* constant); its keyframe_mode is resolve.KEYFRAME_MODE_* (measured). copy_grade's CopyGrades gives one ok/error for the whole target batch, never a per-target list. manage_grade_versions: AddVersion does not enforce unique version names (two versions can share a name); DeleteVersionByName is measured to fail on the currently active/loaded version, so load a different version first when deleting the one in use. None of apply_lut, apply_cdl, apply_look, copy_grade or manage_grade_versions require confirm (each overwrites the same node/version slot and is reversible by applying something else); reset_grades wipes every node back to identity with no equivalent undo call, so it does.`;
+
+export type { ToolResult } from './serverSupport.js';
+export { asList } from './serverSupport.js';
 
 /** The text of a result's first text block (every result here has exactly one). */
 export function firstText(result: ToolResult): string {
@@ -141,61 +153,6 @@ export interface ServerDeps {
    */
   onToolError?: ((error: unknown, tool: ToolName) => void) | undefined;
 }
-
-// ---- result helpers -------------------------------------------------------------------------
-
-function ok(obj: Record<string, unknown>, note?: string): ToolResult {
-  const json = JSON.stringify(obj, null, 2);
-  return { content: [{ type: 'text', text: note ? `${note}\n${json}` : json }], structuredContent: obj };
-}
-
-function fail(text: string, extra: Record<string, unknown> = {}): ToolResult {
-  return { content: [{ type: 'text', text }], structuredContent: { ok: false, error: text, ...extra }, isError: true };
-}
-
-function errorText(err: unknown): string {
-  if (err instanceof BridgeError) return err.text;
-  if (err instanceof Error) return `internal error: ${err.message}`;
-  return `internal error: ${String(err)}`;
-}
-
-function failFrom(err: unknown): ToolResult {
-  if (err instanceof BridgeError) return fail(err.text, { kind: err.kind, ...err.details });
-  return fail(errorText(err));
-}
-
-/** Resolve "lists" arrive as JSON arrays, or as `{}` when empty and unflagged (CLAUDE.md). */
-export function asList<T = unknown>(x: unknown): T[] {
-  return Array.isArray(x) ? (x as T[]) : [];
-}
-
-function chunkError(env: Envelope): string {
-  if (typeof env.error === 'string') return env.error;
-  if (env.error === undefined || env.error === null) return 'unknown error';
-  try {
-    return JSON.stringify(env.error);
-  } catch {
-    return String(env.error);
-  }
-}
-
-function isRecord(x: unknown): x is Record<string, unknown> {
-  return typeof x === 'object' && x !== null && !Array.isArray(x);
-}
-
-/** "/Footage/Day 1" -> ["Footage", "Day 1"]; "/" or "" -> []; an empty segment (e.g. "//") is an error. */
-function parseBinPath(binPath: string): string[] | { error: string } {
-  const trimmed = binPath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
-  const segments = trimmed === '' ? [] : trimmed.split('/');
-  if (segments.some((s) => s === '')) return { error: `bin_path ${JSON.stringify(binPath)} has an empty segment; use "/" between bin names, e.g. "/Footage/Day 1"` };
-  return segments;
-}
-
-// ---- schemas ----------------------------------------------------------------------------------
-
-const offsetSchema = z.int().min(0).max(1_000_000).default(0).describe('Index of the first entry to return (0-based).');
-
-const anyRecord = z.record(z.string(), z.unknown());
 
 // ---- server -----------------------------------------------------------------------------------
 
@@ -1332,6 +1289,9 @@ export function createServer(deps: ServerDeps): McpServer {
         return ok(r.data);
       }),
   );
+
+
+  registerColorTools(server, { config, guard, runSnippet });
 
   return server;
 }

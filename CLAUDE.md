@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 35-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 42-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -68,16 +68,27 @@ Not negotiable without the user's say-so.
   ImportTimelineFromFile request reader; it is a self-imposed discipline for auditability, not a
   Resolve limit, so it moves again if a future fix needs more room).
 - The same discipline applies to the files that grow with every new tool: `tests/check_server.sh`
-  fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, or `tests/tools.test.ts`
-  exceeds 1300 (current sizes as of the 33-tool mark: 1151 / 1247 / 989). These are navigability
-  caps, not a language or tooling limit: hitting one is a prompt to split the file by domain (e.g.
-  `src/lua/timeline.ts`, `src/lua/clips.ts`), never to just raise the number.
+  fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, `src/lua/color.ts`
+  exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300, or
+  `tests/tools.test.ts` exceeds 1300 (current sizes as of the 42-tool mark, after the Phase 5
+  split: 1365 / 1297 / 222 / 278 / 100 / 1256). These are navigability caps, not a language or
+  tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5 color-grading
+  tools did: the Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported
+  so every other caller still imports from that one file; the tool registrations into
+  `src/serverColor.ts`'s `registerColorTools(server, deps)`, called once from `createServer`; the
+  shared `ok`/`fail`/`asList`/`anyRecord`/... helpers both need into `src/serverSupport.ts`, so
+  `server.ts` and `serverColor.ts` both import them with no circular dependency between the two
+  tool-registration files), never to just raise the number. `tests/check_server.sh`'s grep gates
+  (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
+  `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
 - Responses are capped and list tools paginate (`offset` + `limit`): every save re-exports the
   `RLB_channel` timeline to disk.
-- Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; `run_lua` and
-  `delete_markers` `destructiveHint`; all `openWorldHint: false`). Descriptions describe; cross-tool
-  guidance lives in the server `instructions` string. Handlers never throw: every failure is an
-  `isError` result that names the next step.
+- Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; a tool that removes
+  or overwrites existing content with no undo call — `run_lua`, `delete_markers`,
+  `delete_timeline_items`, `trim_timeline_item`, `reset_grades` — `destructiveHint`; all
+  `openWorldHint: false`). Descriptions describe; cross-tool guidance lives in the server
+  `instructions` string. Handlers never throw: every failure is an `isError` result that names the
+  next step.
 - Every string embedded in a Lua chunk goes through `luaString()` in `src/lua.ts`. Inputs are
   untrusted: zod enums, bounded ints, a `limit` on list tools. `src/` never spawns a process (the grep
   gate covers `src/` only; scripts and tests may spawn).
@@ -205,7 +216,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 35 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 42 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

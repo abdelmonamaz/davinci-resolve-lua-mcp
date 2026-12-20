@@ -118,8 +118,15 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `import_timeline_file` | Imports an `.otio` or `.fcpxml` file as a new timeline, and reports which items are linked to a Media Pool clip vs. missing one | `file_path`; `timeline_name`, `import_source_clips`, `source_clips_path` (all optional); `dry_run` (no `confirm` needed) or `confirm` must be `true` | writes |
 | `add_overlay` | Places a Media Pool clip on an existing video track at a given frame range, with a composite mode and opacity | `media_unique_id`, `track_index`, `start_frame`, `duration_frames`; `composite_mode` (default `Screen`), `opacity`; `confirm` must be `true` | writes |
 | `set_cinematic_crop` | Narrows the current timeline to a cinematic ratio: letterbox bars (`SetOutputBlanking`), or a native crop-scaled resolution | `ratio` (`2.39`, `2.35`, `2.00` or `1.85`); `mode` (`bars` or `native`); `confirm` must be `true` | writes |
+| `list_luts` | Lists LUT files found by walking Resolve's system and per-user LUT folders on disk, paginated | `query` (optional substring); `offset`; `limit` 1..200 (default 50) | read-only |
+| `apply_lut` | Sets a LUT on one grading node for one or more timeline items; an empty `lut_path` clears it | `unique_ids` (1..200); `node_index`; `lut_path` (from `list_luts`, or `""` to clear) | writes |
+| `apply_cdl` | Sets an ASC CDL correction (slope/offset/power per channel, plus saturation) on one grading node | `unique_ids` (1..200); `node_index`; `slope`, `offset`, `power` (each a 3-number tuple); `saturation` | writes |
+| `apply_look` | Applies a saved DRX grade look to one or more timeline items | `unique_ids` (1..200); `drx_path`; `grade_mode` (`none`, `source_timecode` or `start_frames`); `apply_to_all_layers`; `keyframe_mode` | writes |
+| `copy_grade` | Copies the full node graph from one reference clip onto one or more targets; one result for the whole batch | `source_unique_id`; `target_unique_ids` (1..200) | writes |
+| `manage_grade_versions` | Lists, adds, loads, deletes or renames a clip's local or remote grade versions; every response includes the version list | `unique_id`; `action` (`list`, `add`, `load`, `delete`, `rename`); `version_type` (`local` or `remote`); `version_name`, `new_name` (as the action needs) | writes |
+| `reset_grades` | Resets every node of one or more timeline items back to identity, with no undo call | `unique_ids` (1..200); `confirm` must be `true` | destructive |
 
-Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items` and `trim_timeline_item` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline`, `create_timeline`, `set_timeline_format`, `import_timeline_file` (unless `dry_run` is true), `add_overlay` and `set_cinematic_crop` add or change permanent, visible content in the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. `set_clip_color`, `set_clips_enabled` and `add_markers_batch` have no `confirm` gate either, like `set_clip_properties`: every change is reversible by calling again. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
+Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items`, `trim_timeline_item` and `reset_grades` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline`, `create_timeline`, `set_timeline_format`, `import_timeline_file` (unless `dry_run` is true), `add_overlay` and `set_cinematic_crop` add or change permanent, visible content in the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. `set_clip_color`, `set_clips_enabled`, `add_markers_batch`, `apply_lut`, `apply_cdl`, `apply_look`, `copy_grade` and `manage_grade_versions` have no `confirm` gate either, like `set_clip_properties`: every change overwrites the same slot and is reversible by applying something else. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`, `list_luts`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
 Marker colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream.
 
@@ -128,6 +135,8 @@ Clip colours: Orange, Apricot, Yellow, Lime, Olive, Green, Teal, Navy, Blue, Pur
 Composite modes (`set_clip_properties`, `add_overlay`): Normal, Add, Subtract, Multiply, Screen, Overlay, HardLight, SoftLight, Darken, Lighten, Exclusion, Hue.
 
 Scaling modes (`set_clip_properties`, used internally by `set_cinematic_crop`'s `native` mode): UseProject, Crop, Fit, Fill, Stretch.
+
+Keyframe modes (`apply_look`'s `keyframe_mode`): ALL, COLOR, SIZING.
 
 <details>
 <summary>Writing Lua for <code>run_lua</code></summary>
@@ -317,7 +326,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 35 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 42 tools (`serverColor.ts` the Phase 5 color-grading ones, `serverSupport.ts` the result/schema helpers they share), `lua.ts` every Lua snippet and the one string-escaping helper (`lua/color.ts` the Phase 5 snippets), `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

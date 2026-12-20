@@ -31,6 +31,10 @@ export interface Config {
   logLevel: LogLevel;
   /** Blackmagic's shipped scripting docs (read-only, native spelling). */
   docsDir: string;
+  /** Resolve's system-wide LUT folder (read-only, native spelling); see defaultSystemLutDir. */
+  systemLutDir: string;
+  /** Resolve's per-user custom LUT folder (native spelling); see defaultUserLutDir. */
+  userLutDir: string;
   problems: string[];
 }
 
@@ -75,6 +79,31 @@ export function defaultScriptsDir(home: string, platform: Platform, env: NodeJS.
 export function defaultDocsDir(platform: Platform, env: NodeJS.ProcessEnv): string {
   if (platform === 'win32') return path.win32.join(programDataDir(env), ...RESOLVE_WIN, 'Developer', 'Scripting');
   return DEFAULT_DOCS_DIR;
+}
+
+/**
+ * Resolve's system-wide LUT folder (read-only, ships with the app). Windows: measured on this
+ * build (`%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\LUT`, confirmed to hold real
+ * .cube/.ilut/.olut files, the Nikon N-Log LUT among them). macOS: Blackmagic's documented
+ * location (`/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT`), not measured
+ * by this project (no Mac to check against). Never the Fusion LUTs folder (a different, Fusion-only
+ * location) or the per-user `.LUT` dot-folder (Resolve's internal compiled cache, not user-managed).
+ */
+export function defaultSystemLutDir(platform: Platform, env: NodeJS.ProcessEnv): string {
+  if (platform === 'win32') return path.win32.join(programDataDir(env), ...RESOLVE_WIN, 'LUT');
+  return '/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT';
+}
+
+/**
+ * Resolve's per-user custom LUT folder (for LUTs the user drops in themselves). Windows: a
+ * conventional path by symmetry with the measured system one and with `defaultScriptsDir`'s
+ * AppData+Support layout; not confirmed on disk (this machine has never had a custom LUT added,
+ * so the folder does not exist yet — list_luts tolerates that). macOS: Blackmagic's documented
+ * location, not measured.
+ */
+export function defaultUserLutDir(home: string, platform: Platform, env: NodeJS.ProcessEnv): string {
+  if (platform === 'win32') return path.win32.join(appDataDir(env, home), ...RESOLVE_WIN, 'LUT');
+  return path.posix.join(home, RESOLVE_MAC, 'LUT');
 }
 
 /**
@@ -218,6 +247,8 @@ export function loadConfig(
     else problems.push(`RLB_LOG_LEVEL="${rawLevel}" is not one of debug, info, warn, error; using info`);
   }
   const docsDir = readDir(env, 'RLB_DOCS_DIR', defaultDocsDir(platform, env), home, platform, problems);
+  const systemLutDir = readDir(env, 'RLB_SYSTEM_LUT_DIR', defaultSystemLutDir(platform, env), home, platform, problems);
+  const userLutDir = readDir(env, 'RLB_USER_LUT_DIR', defaultUserLutDir(home, platform, env), home, platform, problems);
   return {
     platform,
     home,
@@ -228,6 +259,8 @@ export function loadConfig(
     maxResponseKb,
     logLevel,
     docsDir,
+    systemLutDir,
+    userLutDir,
     problems,
   };
 }

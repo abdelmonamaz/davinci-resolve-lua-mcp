@@ -415,3 +415,99 @@ bruit flottant qui n'apparaissait pas avant (`CropLeft` relu comme `200.00000000
 `200` pile) — le test en direct tolère maintenant une petite tolérance plutôt qu'une égalité stricte,
 cohérent avec l'encodeur JSON du pont qui utilise déjà `%.17g` pour les nombres non entiers (voir
 CLAUDE.md, conventions Lua).
+
+## Phase 5 (apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, list_luts)
+
+Les sept outils de la table de la Phase 5 côté [A] (`color_qc` reste côté [B], hors de ce dépôt :
+c'est une analyse d'image, pas un appel de scripting). Pipeline à nœuds fixes du plan (technique,
+correction, look, finition) : ces outils agissent sur **un nœud donné par `node_index`**, c'est
+l'appelant qui choisit quel nœud correspond à quelle étape du pipeline ; aucun outil ne crée ou
+n'organise les nœuds lui-même (pas d'appel `Graph:AddNode` dans ce lot).
+
+**`TimelineItem:SetCDL`** (`.pyi` ligne 176+, `CDL` TypedDict) : **mesuré en direct** sur
+`bridge-smoke` — `GetCDL(1)` par défaut (identité) renvoie exactement
+`{NodeIndex:1, Slope:"1.000000 1.000000 1.000000", Offset:"0.000000 0.000000 0.000000", Power:"1.000000 1.000000 1.000000", Saturation:1}` :
+six décimales, séparées par un espace simple, sans signe pour les valeurs positives. `apply_cdl`
+reproduit ce format exact (`luaCdlTriplet`, `%.6f` par canal) pour que `Slope`/`Offset`/`Power`
+envoyés soient octet pour octet ce que `GetCDL` renverrait lui-même. `SetCDL` ne documente aucune
+borne sur `node_index` (contrairement à `SetLUT`, voir plus bas) : un index hors limites est donc
+simplement confié au booléen renvoyé par l'API, jamais pré-vérifié côté serveur. `Saturation` montre
+le même bruit flottant `%.17g` que `CropLeft` ailleurs dans ce document (`1.1` relu
+`1.100000023841858`) — attendu, pas un bug.
+
+**`Graph:SetLUT(nodeIndex, lutPath)`** (`.pyi`, borne documentée `1 <= nodeIndex <= GetNumNodes()`) :
+cette borne est **pré-vérifiée côté serveur** (contrairement à `SetCDL`) puisque le `.pyi` la donne
+explicitement ; un `node_index` hors limites devient une entrée `failed` par item, jamais un appel
+Lua qui plante. **Mesuré en direct** : un chemin de LUT vide (`lut_path = ""`) est une façon
+fonctionnelle d'effacer le LUT du nœud (`SetLUT` renvoie `true`) ; `apply_lut` l'expose tel quel.
+Aucun garde-fou N-Log/10 bits : le plan prévoit que `apply_lut` refuse un LUT N-Log sur un clip que
+`probe_media` (côté [B], qui n'existe pas encore) n'a pas détecté comme N-Log ou 10 bits — en
+attendant, l'appelant doit juger lui-même de la compatibilité du clip.
+
+**Dossiers LUT** (`list_luts`, mesuré sur Windows ; macOS documenté-non-mesuré par symétrie) : le
+dossier système `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\LUT` existe réellement sur
+cette machine et contient 137 fichiers sous des sous-dossiers par fournisseur (`ACES/`, `Arri/`,
+`Blackmagic Design/`, jusqu'à deux niveaux de profondeur, ex.
+`Blackmagic Design/Blackmagic Gen 6 Film Looks/*.cube`), y compris le LUT Nikon N-Log que le plan
+demande explicitement de vérifier (`N-Log_BT2020_to_REC709_BT1886_size_33.cube`) et deux LUT RED.
+Extensions trouvées : `.cube` (122), `.ilut` (8), `.xml` (3, des descripteurs, pas des LUT
+utilisables par `SetLUT` — exclus), `.olut` (2), `.dat` (2) ; `list_luts` ne garde que
+`.cube`/`.ilut`/`.olut`/`.dat`. Le dossier utilisateur
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\LUT` n'existe **pas** sur cette machine (jamais
+peuplé d'un LUT personnalisé) : `list_luts` le tolère et renvoie `user_dir_exists:false` plutôt
+qu'une erreur. **Mesuré en direct sur `bridge-smoke`** : `apply_lut` a trouvé et appliqué avec
+succès un vrai LUT renvoyé par `list_luts`
+(`Astrodesign\ALog to ARRI Log C.cube`), puis l'a effacé (`lut_path=""`) sans erreur.
+
+**`resolve.KEYFRAME_MODE_*`** (`.pyi` ligne 12-13) : **mesuré en direct**, les trois constantes se
+résolvent : ALL=0, COLOR=1, SIZING=2. Exposées comme `KEYFRAME_MODES` dans `lua.ts`, utilisées par
+`apply_look`. Le `gradeMode` d'`ApplyGradeFromDRX`, lui, est un littéral simple documenté par le
+docstring du `.pyi` (0=sans keyframes, 1=aligné sur le timecode source, 2=aligné sur les frames de
+départ), **pas** une constante `resolve.*` — `apply_look` l'expose comme un littéral `grade_mode`
+(`none`/`source_timecode`/`start_frames`) distinct de `keyframe_mode` pour ne pas mélanger les deux.
+**Mesuré en direct sur `bridge-smoke`** : `ApplyGradeFromDRX` sur un chemin `.drx` inexistant renvoie
+`false` proprement (pas d'exception), capturé comme une entrée `failed` par item
+(`"ApplyGradeFromDRX returned false"`) ; le succès réel (un vrai fichier `.drx`) reste non mesuré,
+faute d'un fichier `.drx` disponible sur cette machine (aucune PowerGrade Gallery trouvée).
+
+**`TimelineItem:CopyGrades(tgtTimelineItems)`** : un seul booléen pour tout le lot de cibles, le
+`.pyi` ne donne aucun résultat par cible — `copy_grade` renvoie donc un seul `ok`/`error` pour
+l'appel entier plutôt qu'une liste `changed`/`failed`. **Mesuré en direct sur `bridge-smoke`** :
+copie réussie d'un item vers un autre dans la même timeline.
+
+**`AddVersion`/`LoadVersionByName`/`DeleteVersionByName`/`RenameVersionByName`** (`versionType` :
+0=local, 1=remote) : trois découvertes mesurées en direct cette phase, sur le projet de secours
+`"New Project 1"`, timeline `"Timeline 1"`, clip `"Timeline 1.mp4"` (nettoyé ensuite, voir plus
+bas) :
+1. **`AddVersion` n'impose aucune unicité de nom** : deux appels avec le même nom renvoient `true`
+   tous les deux et les deux apparaissent dans `GetVersionNameList` (deux versions identiques
+   `"RLB_probe_version"`).
+2. **`DeleteVersionByName` échoue (`false`) sur la version actuellement chargée/active**, y compris
+   quand ce nom existe (mesuré en tentant de supprimer la version qui venait d'être chargée par
+   `LoadVersionByName`) — mais réussit (`true`) dès qu'une version différente a été chargée au
+   préalable. `manage_grade_versions` documente ce piège dans le message d'erreur de l'action
+   `delete` plutôt que de le pré-vérifier (aucun moyen API de savoir laquelle est « active » sans
+   tenter l'opération).
+3. **`LoadVersionByName` sur un nom inconnu** renvoie `false` proprement (pas d'exception).
+`ResetAllGrades()` a été mesuré séparément et renvoie `true`. Toute cette exploration a été nettoyée
+avant de continuer : chargement de `"Version 1"` (une version différente) pour pouvoir supprimer les
+deux doublons `"RLB_probe_version"`, `SetCDL` remis à l'identité, `SetLUT(1, "")`,
+`ResetAllGrades()` — `GetVersionNameList` confirmé réduit à `["Version 1"]` seul après coup. Le test
+en direct (`bridge-smoke`) reproduit le point 2 avec `manage_grade_versions` lui-même : ajoute une
+version, charge la version de base pour la rendre inactive, supprime la version ajoutée — jamais
+l'inverse, pour ne jamais heurter ce piège sur de vraies données.
+
+**Garde confirm** : seul `reset_grades` porte `(confirm)` dans la table du plan — les autres
+(`apply_lut`, `apply_cdl`, `apply_look`, `copy_grade`, `manage_grade_versions`) écrasent le même
+nœud/la même version et sont réversibles en rappelant l'outil avec d'autres valeurs ou en chargeant
+une autre version ; `reset_grades` efface irréversiblement (pas d'appel « undo » équivalent).
+
+**Découpage de fichiers (discipline CLAUDE.md)** : les six fonctions Lua de cette phase vivent dans
+`src/lua/color.ts` (ré-exportées par `lua.ts`) et les sept outils dans `src/serverColor.ts`
+(`registerColorTools`, appelé une fois depuis `createServer`), avec les aides `ok`/`fail`/`asList`/…
+partagées désormais dans `src/serverSupport.ts` — `src/lua.ts` et `src/server.ts` dépassaient tous
+les deux leur plafond de lignes une fois ces sept outils ajoutés en place.
+
+**Mesuré en direct (suite complète de `bridge-smoke`)** : les sept outils (`list_luts`, `apply_lut`,
+`apply_cdl`, `apply_look`, `copy_grade`, `manage_grade_versions`, `reset_grades`) ont tous été
+exercés avec succès sur `"New Project 1"` (73 vérifications passées, 0 échec).

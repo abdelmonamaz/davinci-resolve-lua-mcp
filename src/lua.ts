@@ -6,6 +6,27 @@
 // reference; lists are iterated with `for i = 1, #list`, dicts are read by
 // key, every boolean the API returns is checked, and expected failures are returned as
 // `{ ok = false, error = "..." }` so the server can turn them into an isError result.
+//
+// The Phase 5 color-grading snippets live in ./lua/color.ts, split out to keep this file under
+// its self-imposed line cap (CLAUDE.md); re-exported here so every other caller still imports
+// everything Lua-related from this one file.
+export {
+  applyCdlSnippet,
+  applyLookSnippet,
+  applyLutSnippet,
+  copyGradeSnippet,
+  type GradeVersionAction,
+  manageGradeVersionsSnippet,
+  resetGradesSnippet,
+} from './lua/color.js';
+import {
+  applyCdlSnippet,
+  applyLookSnippet,
+  applyLutSnippet,
+  copyGradeSnippet,
+  manageGradeVersionsSnippet,
+  resetGradesSnippet,
+} from './lua/color.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -126,14 +147,14 @@ export function formatRequest(f: RequestFields): string {
 // ---------------------------------------------------------------------------------------------
 // Lua snippets behind the purpose-built tools. Each returns a table with `ok`.
 
-const PRELUDE = `local pm = resolve:GetProjectManager()
+export const PRELUDE = `local pm = resolve:GetProjectManager()
 if not pm then return { ok = false, error = "GetProjectManager returned nil: Resolve may still be starting" } end
 local project = pm:GetCurrentProject()
 if not project then return { ok = false, error = "no project is open in Resolve: open one in Resolve or call open_project" } end
 local function n(x) return tonumber(x) end
 `;
 
-const NEED_TIMELINE = `local tl = project:GetCurrentTimeline()
+export const NEED_TIMELINE = `local tl = project:GetCurrentTimeline()
 if not tl then return { ok = false, error = "no current timeline: open one in Resolve or call set_current_timeline" } end
 `;
 
@@ -809,7 +830,7 @@ return { ok = true, timeline = tl:GetName(), track_index = track_index, requeste
  * subtitle) of the current timeline for a TimelineItem by unique_id. Requires `tl` in scope
  * (NEED_TIMELINE).
  */
-const FIND_TIMELINE_ITEM = `local function find_timeline_item(id)
+export const FIND_TIMELINE_ITEM = `local function find_timeline_item(id)
   local track_types = { "video", "audio", "subtitle" }
   for t = 1, #track_types do
     local tt = track_types[t]
@@ -880,6 +901,10 @@ export type CompositeModeName = keyof typeof COMPOSITE_MODES;
  */
 export const SCALE_MODES = { UseProject: 0, Crop: 1, Fit: 2, Fill: 3, Stretch: 4 } as const;
 export type ScalingModeName = keyof typeof SCALE_MODES;
+
+/** resolve.KEYFRAME_MODE_* globals (.pyi line 12-13). Measured live (docs/api-inventory.md, Phase 5): all three resolve. Used by apply_look's keyframe_mode. */
+export const KEYFRAME_MODES = { ALL: 0, COLOR: 1, SIZING: 2 } as const;
+export type KeyframeModeName = keyof typeof KEYFRAME_MODES;
 
 /**
  * set_clip_properties input, in the TS-side camelCase this file uses internally (the tool's own
@@ -1126,7 +1151,7 @@ ${nativeBranch}end
  * current timeline, leaving `found_by_id` (id -> TimelineItem) and `missing` (list of ids not
  * found) set. Requires `tl` in scope (NEED_TIMELINE).
  */
-const FIND_TIMELINE_ITEMS_MULTI = `local found_by_id, missing = {}, {}
+export const FIND_TIMELINE_ITEMS_MULTI = `local found_by_id, missing = {}, {}
 do
   local remaining = {}
   for i = 1, #wanted do remaining[wanted[i]] = true end
@@ -1295,6 +1320,17 @@ export function allSnippetSamples(): Record<string, string> {
     addOverlayForward: addOverlaySnippet('id2', 1, 100000, 24, COMPOSITE_MODES.Add, 100),
     cinematicCropBars: setCinematicCropSnippet(2.39, 'bars'),
     cinematicCropNative: setCinematicCropSnippet(1.85, 'native'),
+    applyLut: applyLutSnippet(['id "1"', 'id2'], 1, '/Users/x/LUT/N-Log "test".cube'),
+    applyLutClear: applyLutSnippet(['id'], 2, ''),
+    applyCdl: applyCdlSnippet(['id "1"'], 1, [1.1, 0.9, 1.0], [0.05, 0, -0.02], [1, 1, 1], 1.1),
+    applyLook: applyLookSnippet(['id "1"'], '/Users/x/looks/ciné "chaud".drx', 1, true, 0),
+    copyGrade: copyGradeSnippet('src "1"\n', ['tgt1', 'tgt2]]']),
+    manageGradeVersionsList: manageGradeVersionsSnippet('id "1"', 'list', 0),
+    manageGradeVersionsAdd: manageGradeVersionsSnippet('id', 'add', 0, 'naturel "v1"\n'),
+    manageGradeVersionsLoad: manageGradeVersionsSnippet('id', 'load', 1, 'ciné]]'),
+    manageGradeVersionsDelete: manageGradeVersionsSnippet('id', 'delete', 0, 'old "v"'),
+    manageGradeVersionsRename: manageGradeVersionsSnippet('id', 'rename', 0, 'old "v"', 'new "v"\n'),
+    resetGrades: resetGradesSnippet(['id "1"', 'id2']),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

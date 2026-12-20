@@ -13,7 +13,10 @@ bad() { printf 'check_server: FAIL: %s\n' "$*"; fail=1; }
 
 strip() { grep -v -E '^[[:space:]]*(//|\*)' "$1"; }
 
-for f in "$D"/*.ts; do
+# One level deep too: a file split out of lua.ts/server.ts by domain (e.g. src/lua/color.ts,
+# CLAUDE.md's own suggested split) still has to pass every gate below.
+for f in "$D"/*.ts "$D"/*/*.ts; do
+  [ -f "$f" ] || continue
   if strip "$f" | grep -q -E '(^|[^[:alnum:]_.])console\.log\('; then bad "$f calls console.log"; fi
   if strip "$f" | grep -q -E 'process\.stdout'; then bad "$f touches process.stdout"; fi
   if strip "$f" | grep -q -E "from '(node:)?child_process'|require\(['\"](node:)?child_process"; then bad "$f imports child_process"; fi
@@ -22,8 +25,11 @@ for f in "$D"/*.ts; do
 done
 
 # Every value embedded in Lua goes through luaString/luaInt/luaBool/luaStringList: no template
-# hole may sit inside a Lua quoted string in lua.ts.
-if strip "$D/lua.ts" | grep -q -E '"[^"]*\$\{[^}]*\}[^"]*"' ; then bad "lua.ts embeds a raw value inside a quoted Lua string"; fi
+# hole may sit inside a Lua quoted string in lua.ts or a file split out of it (e.g. src/lua/*.ts).
+for f in "$D/lua.ts" "$D"/lua/*.ts; do
+  [ -f "$f" ] || continue
+  if strip "$f" | grep -q -E '"[^"]*\$\{[^}]*\}[^"]*"' ; then bad "$f embeds a raw value inside a quoted Lua string"; fi
+done
 
 # A private instrumented build lives in another repository: its vendor name must never appear in
 # any tracked file of this one (comments and docs included), except the two gates that spell it,
@@ -47,6 +53,9 @@ check_cap() {
 }
 check_cap "$D/lua.ts" 1400
 check_cap "$D/server.ts" 1500
+check_cap "$D/lua/color.ts" 400
+check_cap "$D/serverColor.ts" 500
+check_cap "$D/serverSupport.ts" 300
 check_cap "$R/tests/tools.test.ts" 1300
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi

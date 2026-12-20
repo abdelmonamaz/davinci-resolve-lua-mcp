@@ -14,6 +14,8 @@ test('defaults derive from HOME and the docs live under /Library', () => {
   assert.equal(c.stateDir, '/Users/tester/.davinci-resolve-lua-mcp');
   assert.equal(c.scriptsDir, '/Users/tester/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility');
   assert.equal(c.docsDir, '/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting');
+  assert.equal(c.systemLutDir, '/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT');
+  assert.equal(c.userLutDir, '/Users/tester/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT');
   assert.equal(c.autoInstall, true);
   assert.equal(c.defaultTimeoutS, 30);
   assert.equal(c.maxResponseKb, 64);
@@ -135,6 +137,8 @@ test('win32 defaults follow the shipped README and the state dir is spelled with
   assert.equal(c.stateDir, 'C:/Users/Tester/.davinci-resolve-lua-mcp');
   assert.equal(c.scriptsDir, 'C:\\Users\\Tester\\AppData\\Roaming\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Scripts\\Utility');
   assert.equal(c.docsDir, 'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\Developer\\Scripting');
+  assert.equal(c.systemLutDir, 'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\LUT');
+  assert.equal(c.userLutDir, 'C:\\Users\\Tester\\AppData\\Roaming\\Blackmagic Design\\DaVinci Resolve\\Support\\LUT');
   assert.equal(stateDirStampProblem(c.stateDir), undefined);
   assert.equal(c.autoInstall, true);
   assert.deepEqual(c.problems, []);

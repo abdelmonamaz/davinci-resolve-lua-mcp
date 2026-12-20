@@ -107,7 +107,14 @@
     { "name": "set_timeline_format", "description": "Change the current timeline's frame rate and/or resolution; requires confirm=true." },
     { "name": "import_timeline_file", "description": "Import an .otio or .fcpxml file as a new timeline; dry_run previews the linked/missing report without leaving anything behind." },
     { "name": "add_overlay", "description": "Place a Media Pool clip on an existing video track at a given range, with a composite mode and opacity." },
-    { "name": "set_cinematic_crop", "description": "Narrow the current timeline to a cinematic ratio, with letterbox bars or a native crop-scaled resolution." }
+    { "name": "set_cinematic_crop", "description": "Narrow the current timeline to a cinematic ratio, with letterbox bars or a native crop-scaled resolution." },
+    { "name": "list_luts", "description": "Lists LUT files found under Resolve's system and per-user LUT folders on disk." },
+    { "name": "apply_lut", "description": "Sets a LUT on one grading node for one or more timeline items." },
+    { "name": "apply_cdl", "description": "Sets an ASC CDL correction (slope/offset/power/saturation) on one grading node." },
+    { "name": "apply_look", "description": "Applies a saved DRX grade look to one or more timeline items." },
+    { "name": "copy_grade", "description": "Copies the full node graph from one reference clip to one or more targets." },
+    { "name": "manage_grade_versions", "description": "Lists, adds, loads, deletes or renames a clip's local or remote grade versions." },
+    { "name": "reset_grades", "description": "Resets every node of one or more timeline items back to identity." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]
