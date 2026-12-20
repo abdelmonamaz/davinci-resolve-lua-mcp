@@ -110,10 +110,15 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `delete_timeline_items` | Removes one or more clips from the current timeline by unique id, searched across every video, audio and subtitle track | `unique_ids` (1..200); `ripple_delete` (default `false`); `confirm` must be `true` | destructive |
 | `trim_timeline_item` | Moves a timeline item's start and/or end to a new absolute timeline frame; extending past an adjacent item overwrites it | `unique_id`; `start_frame`, `end_frame` (at least one); `confirm` must be `true` | destructive |
 | `set_clip_properties` | Sets Transform, Crop and Opacity/CompositeEnabled properties of a timeline item, and returns the properties before and after | `unique_id`; any of `pan`, `tilt`, `zoom_x`, `zoom_y`, `rotation_angle`, crop fields, `opacity`, etc. (at least one) | writes |
+| `set_clip_color` | Sets or clears the colour tag of one or more timeline items, found by unique id; reports per-item changed/failed | `unique_ids` (1..200); `color` (one of the 16 clip colours, or `None` to clear) | writes |
+| `set_clips_enabled` | Enables or disables one or more timeline items, found by unique id; reports per-item changed/failed | `unique_ids` (1..200); `enabled` | writes |
+| `add_markers_batch` | Adds several markers to the current timeline in one call; a bad frame fails only that marker | `markers` (1..200, each `frame`, `color`, `name`, `note`, `duration`) | writes |
 
-Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items` and `trim_timeline_item` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
+Every tool declares its access hints to the client. `delete_markers`, `delete_timeline_items` and `trim_timeline_item` refuse without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. `set_clip_color`, `set_clips_enabled` and `add_markers_batch` have no `confirm` gate either, like `set_clip_properties`: every change is reversible by calling again. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
 Marker colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream.
+
+Clip colours: Orange, Apricot, Yellow, Lime, Olive, Green, Teal, Navy, Blue, Purple, Violet, Pink, Tan, Beige, Brown, Chocolate.
 
 <details>
 <summary>Writing Lua for <code>run_lua</code></summary>
@@ -303,7 +308,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 27 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 30 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

@@ -259,3 +259,20 @@ sans jamais lever d'exception Lua. En conséquence `set_clip_properties` n'expos
 mesuré (Transform, Crop, Opacity/CompositeEnabled) et pas `CompositeMode` (une constante
 `resolve.COMPOSITE_*` dont les valeurs numériques ne sont pas documentées), `Audio*`, `Pitch`/`Yaw`,
 `LensCorrection`, `RetimeAndScaling`/`DynamicZoom` (non mesurés ou non applicables ici).
+
+## Phase 4 (set_clip_color / set_clips_enabled / add_markers_batch)
+
+**Mesuré en direct** sur l'item lié à un media (`icon.png` ajouté par `append_clips`) : `TimelineItem:
+SetClipColor("Orange")` (pyi:~3090) puis `ClearClipColor()` (pyi:~3096) fonctionnent tous les deux et
+sont rapportés dans `changed`/`failed` par unique_id, jamais par exception. `SetClipEnabled(false)`
+puis `SetClipEnabled(true)` (pyi:~3182) fonctionnent de la même façon ; aucune des deux API n'a été
+testée sur un item générateur dans cette session (contrairement à `SetProperties`, rien dans le
+`.pyi` ne suggère qu'elles en dépendent, mais ce n'est pas mesuré).
+
+`Timeline:AddMarker` en boucle (`add_markers_batch`) confirme, sur la même timeline `bridge-smoke`,
+le fait déjà mesuré dans la Phase 1 pour `add_marker` : une frame déjà occupée fait échouer
+`AddMarker` (renvoie `false`) sur ce build (21.2.2.9) — le marqueur dupliqué échoue, les autres
+marqueurs du même appel batch sont ajoutés normalement et le résultat distingue `added`/`failed` par
+frame plutôt que d'échouer tout l'appel. Aucun des deux (colonne couleur, enabled, marqueurs batch)
+n'a de garde `confirm` : chaque changement est trivialement réversible en rappelant l'outil avec
+l'état inverse (ou en republiant le marqueur), comme `set_clip_properties`.

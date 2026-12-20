@@ -1,4 +1,4 @@
-// The 27 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 30 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 27 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 30 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -109,7 +109,24 @@ test('tools/list: exactly the 27 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.destructiveHint, false);
     }
     for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items', 'trim_timeline_item']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
-    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips', 'set_clip_properties']) {
+    for (const n of [
+      'add_marker',
+      'set_current_timeline',
+      'open_project',
+      'render_current_timeline',
+      'stop_bridge',
+      'backup_project',
+      'duplicate_timeline',
+      'create_timeline',
+      'capture_frame',
+      'create_bin',
+      'import_media',
+      'append_clips',
+      'set_clip_properties',
+      'set_clip_color',
+      'set_clips_enabled',
+      'add_markers_batch',
+    ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
     }
@@ -647,6 +664,83 @@ test('set_clip_properties requires at least one property, maps snake_case to Res
     assert.match(stub.lastCode(), /CropLeft = 200/);
     assert.match(stub.lastCode(), /CroppingEnabled = true/);
     assert.match(stub.lastCode(), /FlipX = true/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('set_clip_color sends colour or ClearClipColor, surfaces missing ids and reports per-item changed/failed', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'timeline item(s) not found by unique_id: nope', missing: ['nope'] } },
+    { result: { ok: true, timeline: 'TL', color: 'Orange', changed: ['c1'], failed: ['c2'] } },
+    { result: { ok: true, timeline: 'TL', color: 'None', changed: ['c1'], failed: [] } },
+  );
+  const r = await rig(stub);
+  try {
+    const missing = await r.client.callTool({ name: 'set_clip_color', arguments: { unique_ids: ['nope'], color: 'Orange' } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /not found by unique_id/);
+
+    const ok = structured(await r.client.callTool({ name: 'set_clip_color', arguments: { unique_ids: ['c1', 'c2'], color: 'Orange' } }));
+    assert.deepEqual(ok['changed'], ['c1']);
+    assert.deepEqual(ok['failed'], ['c2']);
+    assert.match(stub.lastCode(), /item:SetClipColor\("Orange"\)/);
+
+    await r.client.callTool({ name: 'set_clip_color', arguments: { unique_ids: ['c1'], color: 'None' } });
+    assert.match(stub.lastCode(), /item:ClearClipColor\(\)/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('set_clips_enabled sends SetClipEnabled, surfaces missing ids and reports per-item changed/failed', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'timeline item(s) not found by unique_id: nope', missing: ['nope'] } },
+    { result: { ok: true, timeline: 'TL', enabled: false, changed: ['c1', 'c2'], failed: [] } },
+  );
+  const r = await rig(stub);
+  try {
+    const missing = await r.client.callTool({ name: 'set_clips_enabled', arguments: { unique_ids: ['nope'], enabled: false } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /not found by unique_id/);
+
+    const ok = structured(await r.client.callTool({ name: 'set_clips_enabled', arguments: { unique_ids: ['c1', 'c2'], enabled: false } }));
+    assert.deepEqual(ok['changed'], ['c1', 'c2']);
+    assert.match(stub.lastCode(), /local enabled = false/);
+    assert.match(stub.lastCode(), /item:SetClipEnabled\(enabled\)/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('add_markers_batch adds several markers in one call and reports per-marker added/failed without failing the batch', async () => {
+  const stub = new StubBridge().reply({
+    result: {
+      ok: true,
+      timeline: 'TL',
+      requested: 2,
+      added_count: 1,
+      added: [10],
+      failed: [{ frame: 20, error: 'AddMarker returned false: the frame is occupied by another marker or lies outside the timeline' }],
+    },
+  });
+  const r = await rig(stub);
+  try {
+    const ok = structured(
+      await r.client.callTool({
+        name: 'add_markers_batch',
+        arguments: {
+          markers: [
+            { frame: 10, color: 'Blue', name: 'a' },
+            { frame: 20, color: 'Red', name: 'b' },
+          ],
+        },
+      }),
+    );
+    assert.equal(ok['added_count'], 1);
+    assert.deepEqual(ok['added'], [10]);
+    assert.equal((ok['failed'] as Array<Record<string, unknown>>)[0]?.['frame'], 20);
+    assert.match(stub.lastCode(), /tl:AddMarker\(m\.frame, m\.color, m\.name, m\.note, m\.duration\)/);
   } finally {
     await r.close();
   }

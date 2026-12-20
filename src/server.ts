@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 27 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 30 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -12,9 +12,11 @@ import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
 import {
   addMarkerSnippet,
+  addMarkersBatchSnippet,
   appendClipsSnippet,
   backupProjectSnippet,
   captureFrameSnippet,
+  CLIP_COLORS,
   type ClipPropertyInput,
   createBinSnippet,
   createTimelineSnippet,
@@ -26,11 +28,14 @@ import {
   listProjectsSnippet,
   listTimelinesSnippet,
   MARKER_COLORS,
+  type MarkerBatchInput,
   openProjectSnippet,
   projectInfoSnippet,
   renderSnippet,
   renderStatusSnippet,
+  setClipColorSnippet,
   setClipPropertiesSnippet,
+  setClipsEnabledSnippet,
   setCurrentTimelineSnippet,
   statusSnippet,
   timelineItemsSnippet,
@@ -72,6 +77,9 @@ export const TOOL_NAMES = [
   'delete_timeline_items',
   'trim_timeline_item',
   'set_clip_properties',
+  'set_clip_color',
+  'set_clips_enabled',
+  'add_markers_batch',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -85,9 +93,9 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame.`;
 
 export type ToolResult = CallToolResult;
 
@@ -1042,6 +1050,90 @@ export function createServer(deps: ServerDeps): McpServer {
         if (Object.keys(properties).length === 0) return fail('at least one property must be given');
         const r = await runSnippet(setClipPropertiesSnippet(unique_id, properties));
         return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 28. set_clip_color ----------------------------------------------------------------------------
+  server.registerTool(
+    'set_clip_color',
+    {
+      title: 'Set timeline item colour',
+      description:
+        'Sets or clears the colour tag of one or more timeline items (TimelineItem:SetClipColor/ClearClipColor), found by unique_id (from get_timeline_items) across every video, audio and subtitle track. "None" clears the colour. Not gated by confirm: the colour is reversible by calling again. Reports per-item changed/failed lists rather than failing the whole batch on one bad id.',
+      inputSchema: z.object({
+        unique_ids: z.array(z.string().min(1).max(200)).min(1).max(200).describe('TimelineItem unique_id values to recolour, from get_timeline_items.'),
+        color: z.enum([...CLIP_COLORS, 'None']).describe('One of the 16 Resolve clip colours, or "None" to clear it.'),
+      }),
+      outputSchema: z.looseObject({ timeline: z.string(), color: z.string(), changed: z.array(z.string()), failed: z.array(z.string()) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ unique_ids, color }) =>
+      guard('set_clip_color', async () => {
+        const r = await runSnippet(setClipColorSnippet(unique_ids, color));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, changed: asList(r.data['changed']), failed: asList(r.data['failed']) });
+      }),
+  );
+
+  // 29. set_clips_enabled --------------------------------------------------------------------------
+  server.registerTool(
+    'set_clips_enabled',
+    {
+      title: 'Enable or disable timeline items',
+      description:
+        'Enables or disables one or more timeline items (TimelineItem:SetClipEnabled), found by unique_id (from get_timeline_items) across every video, audio and subtitle track. A disabled item is skipped on playback and render but stays on the timeline. Not gated by confirm: the state is reversible by calling again. Reports per-item changed/failed lists rather than failing the whole batch on one bad id.',
+      inputSchema: z.object({
+        unique_ids: z.array(z.string().min(1).max(200)).min(1).max(200).describe('TimelineItem unique_id values to enable/disable, from get_timeline_items.'),
+        enabled: z.boolean().describe('true enables the item(s); false disables them.'),
+      }),
+      outputSchema: z.looseObject({ timeline: z.string(), enabled: z.boolean(), changed: z.array(z.string()), failed: z.array(z.string()) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ unique_ids, enabled }) =>
+      guard('set_clips_enabled', async () => {
+        const r = await runSnippet(setClipsEnabledSnippet(unique_ids, enabled));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, changed: asList(r.data['changed']), failed: asList(r.data['failed']) });
+      }),
+  );
+
+  // 30. add_markers_batch ---------------------------------------------------------------------------
+  server.registerTool(
+    'add_markers_batch',
+    {
+      title: 'Add several timeline markers',
+      description:
+        'Adds several markers to the current timeline in one call (Timeline:AddMarker in a loop), each at a frame counted from the timeline start. A marker whose frame already holds one, or lies outside the timeline, fails on its own without failing the rest of the batch. Writes to the project; it does not save it. Use delete_markers to remove markers.',
+      inputSchema: z.object({
+        markers: z
+          .array(
+            z.object({
+              frame: z.int().min(0).max(1_000_000_000).describe('Frame relative to the timeline start (0-based).'),
+              color: z.enum(MARKER_COLORS).describe('One of the 16 Resolve marker colours.'),
+              name: z.string().max(1000).describe('Marker name.'),
+              note: z.string().max(4000).default('').describe('Marker note text.'),
+              duration: z.int().min(1).max(1_000_000_000).default(1).describe('Marker duration in frames, at least 1.'),
+            }),
+          )
+          .min(1)
+          .max(200)
+          .describe('Markers to add, in order.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        requested: z.number(),
+        added_count: z.number(),
+        added: z.array(z.number()),
+        failed: z.array(anyRecord),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ markers }) =>
+      guard('add_markers_batch', async () => {
+        const specs: MarkerBatchInput[] = markers.map((m) => ({ frame: m.frame, color: m.color, name: m.name, note: m.note, duration: m.duration }));
+        const r = await runSnippet(addMarkersBatchSnippet(specs));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, added: asList(r.data['added']), failed: asList(r.data['failed']) });
       }),
   );
 

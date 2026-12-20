@@ -22,6 +22,12 @@ export type MarkerColor = (typeof MARKER_COLORS)[number];
 export const TRACK_TYPES = ['video', 'audio', 'subtitle'] as const; // .pyi line 9, TrackType
 export type TrackType = (typeof TRACK_TYPES)[number];
 
+export const CLIP_COLORS = [
+  'Orange', 'Apricot', 'Yellow', 'Lime', 'Olive', 'Green', 'Teal', 'Navy',
+  'Blue', 'Purple', 'Violet', 'Pink', 'Tan', 'Beige', 'Brown', 'Chocolate',
+] as const; // DaVinciResolveScript.pyi line 5, ClipColor
+export type ClipColor = (typeof CLIP_COLORS)[number];
+
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /**
@@ -802,6 +808,111 @@ return { ok = true, timeline = tl:GetName(), unique_id = wanted_id, name = item:
 }
 
 /**
+ * Finds every id of a Lua list `wanted` (already in scope) among every track of every type of the
+ * current timeline, leaving `found_by_id` (id -> TimelineItem) and `missing` (list of ids not
+ * found) set. Requires `tl` in scope (NEED_TIMELINE).
+ */
+const FIND_TIMELINE_ITEMS_MULTI = `local found_by_id, missing = {}, {}
+do
+  local remaining = {}
+  for i = 1, #wanted do remaining[wanted[i]] = true end
+  local track_types = { "video", "audio", "subtitle" }
+  for t = 1, #track_types do
+    local tt = track_types[t]
+    local track_count = tl:GetTrackCount(tt) or 0
+    for idx = 1, track_count do
+      local items = tl:GetItemListInTrack(tt, idx) or {}
+      for i = 1, #items do
+        local id = items[i]:GetUniqueId()
+        if remaining[id] then
+          found_by_id[id] = items[i]
+          remaining[id] = nil
+        end
+      end
+    end
+  end
+  for i = 1, #wanted do
+    if not found_by_id[wanted[i]] then missing[#missing + 1] = wanted[i] end
+  end
+end
+`;
+
+/**
+ * set_clip_color: TimelineItem:SetClipColor/ClearClipColor on items found by unique_id. 'None'
+ * clears the color (ClearClipColor) rather than sending an invalid colorName.
+ */
+export function setClipColorSnippet(uniqueIds: readonly string[], color: ClipColor | 'None'): string {
+  const action = color === 'None' ? 'item:ClearClipColor()' : `item:SetClipColor(${luaString(color)})`;
+  return `${PRELUDE}${NEED_TIMELINE}local wanted = ${luaStringList(uniqueIds)}
+${FIND_TIMELINE_ITEMS_MULTI}if #missing > 0 then
+  return { ok = false, error = "timeline item(s) not found by unique_id: " .. table.concat(missing, ", "), missing = missing }
+end
+local changed, failed = {}, {}
+for i = 1, #wanted do
+  local item = found_by_id[wanted[i]]
+  if ${action} then
+    changed[#changed + 1] = wanted[i]
+  else
+    failed[#failed + 1] = wanted[i]
+  end
+end
+return { ok = true, timeline = tl:GetName(), color = ${luaString(color)}, changed = changed, failed = failed }
+`;
+}
+
+/** set_clips_enabled: TimelineItem:SetClipEnabled on items found by unique_id. */
+export function setClipsEnabledSnippet(uniqueIds: readonly string[], enabled: boolean): string {
+  return `${PRELUDE}${NEED_TIMELINE}local wanted = ${luaStringList(uniqueIds)}
+local enabled = ${luaBool(enabled)}
+${FIND_TIMELINE_ITEMS_MULTI}if #missing > 0 then
+  return { ok = false, error = "timeline item(s) not found by unique_id: " .. table.concat(missing, ", "), missing = missing }
+end
+local changed, failed = {}, {}
+for i = 1, #wanted do
+  local item = found_by_id[wanted[i]]
+  if item:SetClipEnabled(enabled) then
+    changed[#changed + 1] = wanted[i]
+  else
+    failed[#failed + 1] = wanted[i]
+  end
+end
+return { ok = true, timeline = tl:GetName(), enabled = enabled, changed = changed, failed = failed }
+`;
+}
+
+export interface MarkerBatchInput {
+  frame: number;
+  color: MarkerColor;
+  name: string;
+  note: string;
+  duration: number;
+}
+
+function luaMarkerBatchList(markers: readonly MarkerBatchInput[]): string {
+  const items = markers.map(
+    (m) =>
+      `{ frame = ${luaInt(m.frame)}, color = ${luaString(m.color)}, name = ${luaString(m.name)}, note = ${luaString(m.note)}, duration = ${luaInt(m.duration)} }`,
+  );
+  return `{ ${items.join(', ')} }`;
+}
+
+/** add_markers_batch: Timeline:AddMarker in a loop; an occupied/out-of-range frame fails that one marker only, never the whole batch. */
+export function addMarkersBatchSnippet(markers: readonly MarkerBatchInput[]): string {
+  return `${PRELUDE}${NEED_TIMELINE}local wanted = ${luaMarkerBatchList(markers)}
+local added, failed = {}, {}
+for i = 1, #wanted do
+  local m = wanted[i]
+  if tl:AddMarker(m.frame, m.color, m.name, m.note, m.duration) then
+    added[#added + 1] = m.frame
+  else
+    failed[#failed + 1] = { frame = m.frame, error = "AddMarker returned false: the frame is occupied by another marker or lies outside the timeline" }
+  end
+end
+return { ok = true, timeline = tl:GetName(), requested = #wanted, added_count = #added, added = added, failed = failed }
+`;
+}
+
+/**
  * delete_timeline_items: Timeline:DeleteClips(timelineItems, rippleDelete) on items found by
  * unique_id across every track of every type (video, audio, subtitle), since a caller gives only
  * the id and not which track it lives on.
@@ -880,5 +991,14 @@ export function allSnippetSamples(): Record<string, string> {
     setClipPropertiesSingle: setClipPropertiesSnippet('id2', { rotationAngle: 15 }),
     deleteTimelineItems: deleteTimelineItemsSnippet(['id "1"', 'id2'], false),
     deleteTimelineItemsRipple: deleteTimelineItemsSnippet(['id1'], true),
+    setClipColor: setClipColorSnippet(['id "1"', 'id2'], 'Orange'),
+    setClipColorNone: setClipColorSnippet(['id1'], 'None'),
+    setClipsEnabled: setClipsEnabledSnippet(['id "1"', 'id2'], false),
+    setClipsEnabledOn: setClipsEnabledSnippet(['id1'], true),
+    addMarkersBatch: addMarkersBatchSnippet([
+      { frame: 0, color: 'Blue', name: 'name "q"\n', note: 'note\\', duration: 1 },
+      { frame: 50, color: 'Red', name: 'sub]]bin', note: '', duration: 5 },
+    ]),
+    addMarkersBatchSingle: addMarkersBatchSnippet([{ frame: 10, color: 'Green', name: 'n', note: '', duration: 1 }]),
   };
 }

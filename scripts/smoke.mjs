@@ -52,6 +52,7 @@ const TOOL_NAMES = [
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
   'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
+  'set_clip_color', 'set_clips_enabled', 'add_markers_batch',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -249,7 +250,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 27 tools', async () => {
+  await check('tools/list has the 30 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -611,6 +612,32 @@ return tl:GetStartTimecode()`);
         expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
         expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
       });
+      await check('set_clip_color sets then clears the colour of the appended item', async () => {
+        const r = await call('set_clip_color', { unique_ids: [appendedItemId], color: 'Orange' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(JSON.stringify(r.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(r.data.changed)}`);
+        const cleared = await call('set_clip_color', { unique_ids: [appendedItemId], color: 'None' });
+        expect(!cleared.isError, cleared.data.error ?? cleared.text);
+        return `Orange -> changed ${JSON.stringify(r.data.changed)}; then cleared -> ${JSON.stringify(cleared.data.changed)}`;
+      });
+      await check('set_clip_color surfaces an unknown unique_id', async () => {
+        const r = await call('set_clip_color', { unique_ids: ['RLB_no_such_item'], color: 'Orange' });
+        expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
+        expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
+      await check('set_clips_enabled disables then re-enables the appended item', async () => {
+        const off = await call('set_clips_enabled', { unique_ids: [appendedItemId], enabled: false });
+        expect(!off.isError, off.data.error ?? off.text);
+        expect(JSON.stringify(off.data.changed) === JSON.stringify([appendedItemId]), `changed ${JSON.stringify(off.data.changed)}`);
+        const on = await call('set_clips_enabled', { unique_ids: [appendedItemId], enabled: true });
+        expect(!on.isError, on.data.error ?? on.text);
+        return `disabled -> changed ${JSON.stringify(off.data.changed)}; re-enabled -> changed ${JSON.stringify(on.data.changed)}`;
+      });
+      await check('set_clips_enabled surfaces an unknown unique_id', async () => {
+        const r = await call('set_clips_enabled', { unique_ids: ['RLB_no_such_item'], enabled: false });
+        expect(r.isError === true, `not an error: ${JSON.stringify(r.data)}`);
+        expect(/not found by unique_id/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
       await check('delete_timeline_items refuses without confirm, then removes the trimmed item from V1', async () => {
         const refused = await call('delete_timeline_items', { unique_ids: [appendedItemId] });
         expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
@@ -629,6 +656,8 @@ return tl:GetStartTimecode()`);
       line('SKIP', 'append_clips', `no content on ${SMOKE_TIMELINE}`);
       line('SKIP', 'trim_timeline_item', `no content on ${SMOKE_TIMELINE}`);
       line('SKIP', 'set_clip_properties', `no content on ${SMOKE_TIMELINE}`);
+      line('SKIP', 'set_clip_color', `no content on ${SMOKE_TIMELINE}`);
+      line('SKIP', 'set_clips_enabled', `no content on ${SMOKE_TIMELINE}`);
       line('SKIP', 'delete_timeline_items', `no content on ${SMOKE_TIMELINE}`);
     }
 
@@ -665,8 +694,33 @@ return { has0 = m[0] ~= nil, has1 = m[1] ~= nil, count = count, name1 = m[1] and
         expect(r.count === markersAdded, `GetMarkers has ${r.count} marker(s), ${markersAdded} were added`);
         return `count ${r.count}, frame 1 ${JSON.stringify(r.name1)}, frame 0 ${r.has0 ? JSON.stringify(r.name0) : 'absent'}`;
       });
+      await check('add_markers_batch adds two new markers in one call', async () => {
+        const r = await call('add_markers_batch', {
+          markers: [
+            { frame: 5, color: 'Blue', name: 'batch-5' },
+            { frame: 6, color: 'Blue', name: 'batch-6' },
+          ],
+        });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.added_count === 2, `added_count ${r.data.added_count}, failed ${JSON.stringify(r.data.failed)}`);
+        markersAdded += r.data.added_count;
+        return `added ${JSON.stringify(r.data.added)}, requested ${r.data.requested}`;
+      });
+      await check('add_markers_batch on an already-occupied frame (measurement: a duplicate may be accepted or refused) plus one new frame', async () => {
+        const r = await call('add_markers_batch', {
+          markers: [
+            { frame: 5, color: 'Blue', name: 'batch-dup' },
+            { frame: 8, color: 'Blue', name: 'batch-8' },
+          ],
+        });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.added_count === 1 || r.data.added_count === 2, `added_count ${r.data.added_count}`);
+        markersAdded += r.data.added_count;
+        return `added ${JSON.stringify(r.data.added)} (${r.data.added_count}/2), failed ${JSON.stringify(r.data.failed)}`;
+      });
     } else {
       line('SKIP', 'add_marker / GetMarkers', `no content on ${SMOKE_TIMELINE}`);
+      line('SKIP', 'add_markers_batch', `no content on ${SMOKE_TIMELINE}`);
     }
 
     await check('get_timeline_items pagination (video track 1, limit 1)', async () => {
