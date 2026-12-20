@@ -1,4 +1,4 @@
-// The 25 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 26 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 25 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 26 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -108,7 +108,7 @@ test('tools/list: exactly the 25 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.readOnlyHint, true, `${n} read-only`);
       assert.equal(byName[n]?.destructiveHint, false);
     }
-    for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
+    for (const n of ['run_lua', 'delete_markers', 'delete_timeline_items', 'trim_timeline_item']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
     for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
@@ -574,6 +574,45 @@ test('delete_timeline_items refuses without confirm, searches every track type a
     assert.match(stub.lastCode(), /local wanted = \{ "c1", "c2" \}/);
     assert.match(stub.lastCode(), /local ripple = true/);
     assert.match(stub.lastCode(), /DeleteClips\(found_items, ripple\)/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('trim_timeline_item requires start_frame or end_frame, refuses without confirm, and surfaces a not-found or SetStart/SetEnd refusal', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'timeline item not found by unique_id: nope' } },
+    { result: { ok: false, error: "SetStart returned false: the requested start frame is invalid for this item (e.g. past its current end)", unique_id: 'c1', before: { start: 10, end: 60 }, start: 10, end: 60 } },
+    { result: { ok: true, timeline: 'TL', unique_id: 'c1', name: 'icon.png', before: { start: 10, end: 60, duration: 50 }, start: 20, end: 70, duration: 50 } },
+  );
+  const r = await rig(stub);
+  try {
+    const noRange = await r.client.callTool({ name: 'trim_timeline_item', arguments: { unique_id: 'c1' } });
+    assert.equal(noRange.isError, true);
+    assert.match(text(noRange), /start_frame or end_frame/);
+    assert.equal(stub.calls.length, 0, 'validation error never reaches the bridge');
+
+    const refused = await r.client.callTool({ name: 'trim_timeline_item', arguments: { unique_id: 'c1', start_frame: 20 } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const missing = await r.client.callTool({ name: 'trim_timeline_item', arguments: { unique_id: 'nope', start_frame: 20, confirm: true } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /not found by unique_id/);
+
+    const badStart = await r.client.callTool({ name: 'trim_timeline_item', arguments: { unique_id: 'c1', start_frame: 9999, confirm: true } });
+    assert.equal(badStart.isError, true);
+    assert.match(text(badStart), /SetStart returned false/);
+
+    const ok = structured(
+      await r.client.callTool({ name: 'trim_timeline_item', arguments: { unique_id: 'c1', start_frame: 20, end_frame: 70, confirm: true } }),
+    );
+    assert.equal(ok['start'], 20);
+    assert.equal(ok['end'], 70);
+    assert.match(stub.lastCode(), /item:SetStart\(20\)/);
+    assert.match(stub.lastCode(), /item:SetEnd\(70\)/);
+    assert.ok(stub.lastCode().indexOf('SetStart(20)') < stub.lastCode().indexOf('SetEnd(70)'), 'start is applied before end');
   } finally {
     await r.close();
   }

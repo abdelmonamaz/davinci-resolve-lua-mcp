@@ -214,3 +214,28 @@ place le clip **à la suite du dernier élément de cette piste**, comme le nom 
 (échec silencieux une fois, succès une autre fois avec les mêmes valeurs) — **pas assez fiable pour
 un premier `append_clips`**, qui doit donc s'en tenir à `trackIndex` + `startFrame`/`endFrame` sans
 `recordFrame`, et vérifier que la piste cible existe déjà (sinon l'erreur doit le dire, pas planter).
+
+## Phase 4 (trim/delete) : `TimelineItem:SetStart`/`SetEnd`, `Timeline:DeleteClips`
+
+**Mesuré en direct** sur un `TimelineItem` générateur (`Solid Color`, non lié à un media) et un
+`TimelineItem` lié à un media (`icon.png` importé puis ajouté par `append_clips`), dans un timeline
+jetable : `SetStart(frame)`/`SetEnd(frame)` (pyi:2965/2968) prennent une frame absolue sur la
+timeline, fonctionnent identiquement sur les deux types d'item, et Resolve recalcule
+`GetLeftOffset()`/`GetRightOffset()`/`GetSourceStartFrame()`/`GetSourceEndFrame()` pour l'item lié à
+un media sans appel supplémentaire. Une requête invalide (`SetStart` au-delà de la fin courante de
+l'item, `SetRightOffset(-5)`) renvoie `false` et ne change rien à l'état de l'item — jamais
+d'exception Lua. `SetLeftOffset`/`SetRightOffset` (pyi:2992/2995, uniquement pour les items liés à
+un media) confirment le sens documenté : une valeur plus grande **réduit** la portion de source
+exposée (donc raccourcit l'item) en gardant le bord opposé fixe. `trim_timeline_item` n'utilise que
+`SetStart`/`SetEnd` (la forme générique, valable pour tout type d'item) ; `SetLeftOffset`/
+`SetRightOffset` ne sont pas exposés pour l'instant, le cas d'usage visé (raccourcir un clip sur la
+timeline) étant déjà couvert. Le `.pyi` prévient qu'étendre un item par-dessus un voisin sur la même
+piste **l'écrase** : `trim_timeline_item` reprend donc le même garde-fou `confirm=true` que
+`delete_timeline_items`, plutôt que la voie « pas de confirmation » d'`append_clips`/`add_marker` qui
+n'écrasent jamais rien d'existant.
+
+`Timeline:DeleteClips(timelineItems, rippleDelete)` (pyi:2824) a été **mesuré en direct** sur l'item
+importé-puis-ajouté : la recherche par `unique_id` à travers toutes les pistes/tous les types
+(vidéo, audio, sous-titre) retrouve l'item, la suppression renvoie `true` et l'item disparaît bien de
+`get_timeline_items` ensuite ; un `unique_id` inconnu renvoie une erreur claire plutôt qu'un
+`DeleteClips({})` silencieux.

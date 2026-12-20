@@ -659,6 +659,60 @@ return { ok = true, timeline = tl:GetName(), track_index = track_index, requeste
 }
 
 /**
+ * A closure, `find_timeline_item(id)`, that searches every track of every type (video, audio,
+ * subtitle) of the current timeline for a TimelineItem by unique_id. Requires `tl` in scope
+ * (NEED_TIMELINE).
+ */
+const FIND_TIMELINE_ITEM = `local function find_timeline_item(id)
+  local track_types = { "video", "audio", "subtitle" }
+  for t = 1, #track_types do
+    local tt = track_types[t]
+    local track_count = tl:GetTrackCount(tt) or 0
+    for idx = 1, track_count do
+      local items = tl:GetItemListInTrack(tt, idx) or {}
+      for i = 1, #items do
+        if items[i]:GetUniqueId() == id then return items[i] end
+      end
+    end
+  end
+  return nil
+end
+`;
+
+/**
+ * trim_timeline_item: TimelineItem:SetStart/SetEnd to a new absolute timeline frame. Measured
+ * live (docs/api-inventory.md, Phase 4): works the same way on a generator item and a
+ * media-backed one (Resolve recomputes GetLeftOffset/GetRightOffset for the latter); an invalid
+ * request (e.g. a start past the current end) returns false and changes nothing, never throws.
+ * Per the .pyi, extending past an adjacent item on the same track overwrites it.
+ */
+export function trimTimelineItemSnippet(uniqueId: string, startFrame: number | undefined, endFrame: number | undefined): string {
+  const setStart =
+    startFrame === undefined
+      ? ''
+      : `if not item:SetStart(${luaNumber(startFrame)}) then
+  return { ok = false, error = "SetStart returned false: the requested start frame is invalid for this item (e.g. past its current end)",
+    unique_id = wanted_id, before = before, start = item:GetStart(), ["end"] = item:GetEnd() }
+end
+`;
+  const setEnd =
+    endFrame === undefined
+      ? ''
+      : `if not item:SetEnd(${luaNumber(endFrame)}) then
+  return { ok = false, error = "SetEnd returned false: the requested end frame is invalid for this item (e.g. before its current start)",
+    unique_id = wanted_id, before = before, start = item:GetStart(), ["end"] = item:GetEnd() }
+end
+`;
+  return `${PRELUDE}${NEED_TIMELINE}local wanted_id = ${luaString(uniqueId)}
+${FIND_TIMELINE_ITEM}local item = find_timeline_item(wanted_id)
+if not item then return { ok = false, error = "timeline item not found by unique_id: " .. wanted_id } end
+local before = { start = item:GetStart(), ["end"] = item:GetEnd(), duration = item:GetDuration() }
+${setStart}${setEnd}return { ok = true, timeline = tl:GetName(), unique_id = wanted_id, name = item:GetName(),
+  before = before, start = item:GetStart(), ["end"] = item:GetEnd(), duration = item:GetDuration() }
+`;
+}
+
+/**
  * delete_timeline_items: Timeline:DeleteClips(timelineItems, rippleDelete) on items found by
  * unique_id across every track of every type (video, audio, subtitle), since a caller gives only
  * the id and not which track it lives on.
@@ -731,6 +785,8 @@ export function allSnippetSamples(): Record<string, string> {
     importMedia: importMediaSnippet(['/Users/x/clip "1".mp4', '/tmp/clip2.mp4'], []),
     importMediaIntoBin: importMediaSnippet(['/tmp/clip.mp4'], ['B-roll']),
     appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),
+    trimTimelineItemStart: trimTimelineItemSnippet('id "1"', 90010, undefined),
+    trimTimelineItemBoth: trimTimelineItemSnippet('id2', 90010, 90099),
     deleteTimelineItems: deleteTimelineItemsSnippet(['id "1"', 'id2'], false),
     deleteTimelineItemsRipple: deleteTimelineItemsSnippet(['id1'], true),
   };

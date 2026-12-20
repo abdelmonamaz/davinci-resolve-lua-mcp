@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 25 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 26 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -34,6 +34,7 @@ import {
   timelineItemsSnippet,
   timelineSettingsSnippet,
   TRACK_TYPES,
+  trimTimelineItemSnippet,
 } from './lua.js';
 import type { Envelope } from './channel.js';
 import { BridgeError, START_INSTRUCTION, type Bridge } from './protocol.js';
@@ -67,6 +68,7 @@ export const TOOL_NAMES = [
   'import_media',
   'append_clips',
   'delete_timeline_items',
+  'trim_timeline_item',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -78,11 +80,11 @@ Lua in run_lua runs inside Resolve with the live \`resolve\` global (\`fusion\` 
 
 Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, ArchiveProject, LoadProject on an unsaved project) block the bridge until they finish, and the bridge cannot answer Resolve's modal dialogs: start renders with render_current_timeline and poll get_render_status instead of waiting inside run_lua.
 
-Destructive tools (delete_markers, delete_timeline_items) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
+Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline and delete_timeline_items also require confirm=true: they add or remove permanent, visible content in the open project. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, delete_timeline_items and trim_timeline_item also require confirm=true: they add or remove permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
-import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track.`;
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first.`;
 
 export type ToolResult = CallToolResult;
 
@@ -935,6 +937,39 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = await runSnippet(deleteTimelineItemsSnippet(unique_ids, ripple_delete));
         if ('result' in r) return r.result;
         return ok({ ...r.data, deleted: asList(r.data['deleted']) });
+      }),
+  );
+
+  // 26. trim_timeline_item ------------------------------------------------------------------------
+  server.registerTool(
+    'trim_timeline_item',
+    {
+      title: 'Trim a timeline item',
+      description:
+        "Moves a timeline item's start and/or end to a new absolute timeline frame (TimelineItem:SetStart/SetEnd), found by unique_id (from get_timeline_items) across every video, audio and subtitle track. Works on any item type (clip, generator, transition). Extending a new start or end past an adjacent item on the same track overwrites it, per Blackmagic's own docs: not undoable through this server, so it refuses unless confirm is true.",
+      inputSchema: z.object({
+        unique_id: z.string().min(1).max(200).describe('TimelineItem unique_id to trim, from get_timeline_items.'),
+        start_frame: z.number().optional().describe('New start position on the timeline, in absolute frames. Omit to leave the start unchanged.'),
+        end_frame: z.number().optional().describe('New end position on the timeline, in absolute frames. Omit to leave the end unchanged.'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to the trim.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        unique_id: z.string(),
+        name: z.string().optional(),
+        before: anyRecord.optional(),
+        start: z.number().optional(),
+        end: z.number().optional(),
+        duration: z.number().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ unique_id, start_frame, end_frame, confirm }) =>
+      guard('trim_timeline_item', async () => {
+        if (start_frame === undefined && end_frame === undefined) return fail('start_frame or end_frame (or both) must be given');
+        if (!confirm) return fail(`refused: trimming timeline item ${JSON.stringify(unique_id)} needs confirm=true; ask the user, then call again with confirm=true`, { unique_id });
+        const r = await runSnippet(trimTimelineItemSnippet(unique_id, start_frame, end_frame));
+        return 'result' in r ? r.result : ok(r.data);
       }),
   );
 
