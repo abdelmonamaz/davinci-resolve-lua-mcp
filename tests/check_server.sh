@@ -1,7 +1,9 @@
 #!/bin/sh
 # Grep gates for src/: stdout is the MCP
 # transport, so console.log never appears; the server never spawns a process and never opens a
-# network listener. Full-line comments are stripped first. Run: sh tests/check_server.sh [dir]
+# network listener. Full-line comments are stripped first. Also enforces the self-imposed line
+# caps on the files that grow with every new tool (lua.ts, server.ts, tools.test.ts).
+# Run: sh tests/check_server.sh [dir]
 set -u
 D="${1:-src}"
 fail=0
@@ -31,6 +33,21 @@ vendor_hits="$( (cd "$D/.." && { git ls-files -z 2>/dev/null || printf '%s\0' sr
   | tr '\0' '\n' | grep -v -E '^tests/(check_server\.sh|check_bundle\.mjs)$' | tr '\n' '\0' \
   | (cd "$D/.." && xargs -0 grep -Iil sentry 2>/dev/null) )"
 if [ -n "$vendor_hits" ]; then bad "the word sentry appears in: $(printf '%s' "$vendor_hits" | tr '\n' ' ')(the private build's code must not enter this repository)"; fi
+
+# Self-imposed line caps (navigability, not a tooling limit): crossing one is a deliberate
+# split-by-domain decision, not a number to bump, the same discipline tests/lua/check_bridge.sh
+# applies to the bridge's 630-line cap. Paths are relative to $D's parent, so this works whether
+# $D is "src" (the default) or an absolute checkout path.
+R="$(dirname "$D")"
+check_cap() {
+  f="$1"; cap="$2"
+  [ -f "$f" ] || return 0
+  n=$(wc -l < "$f" | tr -d '[:space:]')
+  if [ "$n" -gt "$cap" ]; then bad "$f is $n lines, over its $cap-line cap (split by domain, don't just raise the number)"; fi
+}
+check_cap "$D/lua.ts" 1400
+check_cap "$D/server.ts" 1500
+check_cap "$R/tests/tools.test.ts" 1300
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi
 exit "$fail"

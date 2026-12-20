@@ -67,6 +67,11 @@ Not negotiable without the user's say-so.
   and stays one dependency-free file under 630 lines (raised from 600 in 0.4.0 for the
   ImportTimelineFromFile request reader; it is a self-imposed discipline for auditability, not a
   Resolve limit, so it moves again if a future fix needs more room).
+- The same discipline applies to the files that grow with every new tool: `tests/check_server.sh`
+  fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, or `tests/tools.test.ts`
+  exceeds 1300 (current sizes as of the 33-tool mark: 1151 / 1247 / 989). These are navigability
+  caps, not a language or tooling limit: hitting one is a prompt to split the file by domain (e.g.
+  `src/lua/timeline.ts`, `src/lua/clips.ts`), never to just raise the number.
 - Responses are capped and list tools paginate (`offset` + `limit`): every save re-exports the
   `RLB_channel` timeline to disk.
 - Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; `run_lua` and
