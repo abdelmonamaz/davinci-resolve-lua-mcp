@@ -55,6 +55,12 @@ export function luaBool(b: boolean): string {
   return b ? 'true' : 'false';
 }
 
+/** A Lua numeric literal for a finite number (integer or decimal, e.g. a frame rate like 23.976). */
+export function luaNumber(n: number): string {
+  if (!Number.isFinite(n)) throw new Error(`luaNumber: not finite: ${String(n)}`);
+  return String(n);
+}
+
 /** `{ "a", "b" }` for a list of strings (each through luaString). */
 export function luaStringList(items: readonly string[]): string {
   return `{ ${items.map(luaString).join(', ')} }`;
@@ -387,6 +393,103 @@ return { ok = true, job_id = job_id, status = st, rendering_in_progress = projec
 `;
 }
 
+/** backup_project: ProjectManager:ExportProject to a timestamped .drp under outputDir. */
+export function backupProjectSnippet(outputDir: string): string {
+  return `local pm = resolve:GetProjectManager()
+if not pm then return { ok = false, error = "GetProjectManager returned nil: Resolve may still be starting" } end
+local project = pm:GetCurrentProject()
+if not project then return { ok = false, error = "no project is open in Resolve: open one in Resolve or call open_project" } end
+local name = project:GetName()
+local safe_name = (name:gsub("[^%w%-%._ ]", "_"))
+local stamp = os.date("!%Y%m%dT%H%M%SZ")
+local file_path = ${luaString(outputDir)} .. "/" .. safe_name .. "_" .. stamp .. ".drp"
+local saved = pm:ExportProject(name, file_path, true)
+if not saved then
+  return { ok = false, error = "ExportProject returned false for " .. file_path .. ": check the output directory is writable", project = name, file_path = file_path }
+end
+return { ok = true, project = name, file_path = file_path, with_stills_and_luts = true }
+`;
+}
+
+/** duplicate_timeline: Timeline:DuplicateTimeline under a new name. */
+export function duplicateTimelineSnippet(newName: string): string {
+  return `${PRELUDE}${NEED_TIMELINE}local new_name = ${luaString(newName)}
+local source_name = tl:GetName()
+local dup = tl:DuplicateTimeline(new_name)
+if not dup then
+  return { ok = false, error = "DuplicateTimeline returned nil: the name may already be used by another timeline, be empty, or contain invalid characters",
+    source = source_name, requested_name = new_name }
+end
+local cur = project:GetCurrentTimeline()
+local became_current = (cur ~= nil) and (cur:GetUniqueId() == dup:GetUniqueId())
+return { ok = true, source = source_name, name = dup:GetName(), unique_id = dup:GetUniqueId(), became_current = became_current }
+`;
+}
+
+export interface TimelineCustomSettings {
+  frameRate?: number | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+}
+
+/** create_timeline: MediaPool:CreateEmptyTimeline, then an optional TimelineSettings override. */
+export function createTimelineSnippet(name: string, settings: TimelineCustomSettings): string {
+  const fields: string[] = [];
+  if (settings.frameRate !== undefined) fields.push(`timelineFrameRate = ${luaNumber(settings.frameRate)}`);
+  if (settings.width !== undefined) fields.push(`timelineResolutionWidth = ${luaString(String(settings.width))}`);
+  if (settings.height !== undefined) fields.push(`timelineResolutionHeight = ${luaString(String(settings.height))}`);
+  const settingsBlock =
+    fields.length === 0
+      ? ''
+      : `local applied = tl:SetSettings({ useCustomSettings = "1", ${fields.join(', ')} })
+settings_applied = applied
+if not applied then settings_error = "SetSettings returned false: the project may reject this frame rate or resolution" end
+`;
+  return `local pm = resolve:GetProjectManager()
+if not pm then return { ok = false, error = "GetProjectManager returned nil: Resolve may still be starting" } end
+local project = pm:GetCurrentProject()
+if not project then return { ok = false, error = "no project is open in Resolve: open one in Resolve or call open_project" } end
+local mp = project:GetMediaPool()
+if not mp then return { ok = false, error = "GetMediaPool returned nil" } end
+local name = ${luaString(name)}
+local tl = mp:CreateEmptyTimeline(name)
+if not tl then
+  return { ok = false, error = "CreateEmptyTimeline returned nil: the name may be empty, already used by another timeline, or contain invalid characters",
+    requested_name = name }
+end
+local settings_applied, settings_error = nil, nil
+${settingsBlock}local cur = project:GetCurrentTimeline()
+local became_current = (cur ~= nil) and (cur:GetUniqueId() == tl:GetUniqueId())
+return { ok = true, name = tl:GetName(), unique_id = tl:GetUniqueId(), became_current = became_current,
+  settings_applied = settings_applied, settings_error = settings_error }
+`;
+}
+
+const TIMELINE_SETTINGS_KEYS = [
+  'timelineFrameRate', 'timelineResolutionWidth', 'timelineResolutionHeight',
+  'timelineOutputResolutionWidth', 'timelineOutputResolutionHeight', 'timelinePlaybackFrameRate',
+  'useCustomSettings', 'colorScienceMode', 'colorSpaceTimeline', 'colorSpaceTimelineGamma',
+  'colorSpaceOutput', 'colorSpaceOutputGamma',
+] as const; // DaVinciResolveScript.pyi: ProjectSettings (line 656) and TimelineSettings (line 1455)
+
+/** get_timeline_settings: the project's and the current timeline's settings, side by side, for the keys that matter for montage (fps, resolution, colour). */
+export function timelineSettingsSnippet(): string {
+  return `${PRELUDE}${NEED_TIMELINE}local ps = project:GetSettings() or {}
+local ts = tl:GetSettings() or {}
+local keys = ${luaStringList(TIMELINE_SETTINGS_KEYS)}
+local function pick(t)
+  local out = {}
+  for i = 1, #keys do
+    local k = keys[i]
+    if t[k] ~= nil then out[k] = t[k] end
+  end
+  return out
+end
+return { ok = true, timeline = tl:GetName(), timeline_unique_id = tl:GetUniqueId(),
+  project_settings = pick(ps), timeline_settings = pick(ts) }
+`;
+}
+
 /** Every snippet with representative arguments, for the syntax-check test. */
 export function allSnippetSamples(): Record<string, string> {
   return {
@@ -406,5 +509,10 @@ export function allSnippetSamples(): Record<string, string> {
     render: renderSnippet('H.264 Master', '/Users/x/out dir', 'file "name"'),
     renderNoPreset: renderSnippet(undefined, '/tmp', 'f'),
     renderStatus: renderStatusSnippet('abc-123'),
+    backupProject: backupProjectSnippet('/Users/x/out "dir"'),
+    duplicateTimeline: duplicateTimelineSnippet('Montage "v2"\n'),
+    createTimeline: createTimelineSnippet('Montage "v1"', {}),
+    createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
+    timelineSettings: timelineSettingsSnippet(),
   };
 }

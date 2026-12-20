@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 15 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 20 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -12,7 +12,10 @@ import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
 import {
   addMarkerSnippet,
+  backupProjectSnippet,
+  createTimelineSnippet,
   deleteMarkersSnippet,
+  duplicateTimelineSnippet,
   listClipsSnippet,
   listProjectsSnippet,
   listTimelinesSnippet,
@@ -24,6 +27,7 @@ import {
   setCurrentTimelineSnippet,
   statusSnippet,
   timelineItemsSnippet,
+  timelineSettingsSnippet,
   TRACK_TYPES,
 } from './lua.js';
 import type { Envelope } from './channel.js';
@@ -48,6 +52,11 @@ export const TOOL_NAMES = [
   'get_render_status',
   'stop_bridge',
   'scripting_api_docs',
+  'backup_project',
+  'duplicate_timeline',
+  'create_timeline',
+  'get_timeline_settings',
+  'undo_hint',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -59,7 +68,9 @@ Lua in run_lua runs inside Resolve with the live \`resolve\` global (\`fusion\` 
 
 Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, ArchiveProject, LoadProject on an unsaved project) block the bridge until they finish, and the bridge cannot answer Resolve's modal dialogs: start renders with render_current_timeline and poll get_render_status instead of waiting inside run_lua.
 
-Destructive tools (delete_markers) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.`;
+Destructive tools (delete_markers) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
+
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline and create_timeline also require confirm=true: they add a permanent, visible timeline to the open project. undo_hint reports the last backup this session and how to restore one by hand.`;
 
 export type ToolResult = CallToolResult;
 
@@ -625,6 +636,136 @@ export function createServer(deps: ServerDeps): McpServer {
         const { ok: _ok, ...rest } = r;
         return ok(rest);
       }),
+  );
+
+  // 16. backup_project ---------------------------------------------------------------------------
+  let lastBackup: { project: string; file_path: string; at: string } | undefined;
+  server.registerTool(
+    'backup_project',
+    {
+      title: 'Back up the project',
+      description:
+        'Exports the open project to a timestamped .drp file (with stills and LUTs) in an existing output directory, using ProjectManager:ExportProject. Never overwrites an existing file: the name carries the project name and a UTC timestamp. Not destructive; useful before a series of actions that change the project (duplicate_timeline, create_timeline, render_current_timeline, run_lua), since nothing here can be undone through this server.',
+      inputSchema: z.object({
+        output_dir: z.string().min(1).max(4000).describe('Absolute path of an existing directory to write the .drp into ("~" is expanded).'),
+      }),
+      outputSchema: z.looseObject({ project: z.string(), file_path: z.string(), with_stills_and_luts: z.boolean().optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ output_dir }) =>
+      guard('backup_project', async () => {
+        const dir = expandHome(output_dir.trim(), config.home, config.platform);
+        if (!path.isAbsolute(dir)) return fail(`output_dir must be an absolute path, got ${JSON.stringify(output_dir)}`);
+        try {
+          const st = await fsp.stat(dir);
+          if (!st.isDirectory()) return fail(`output_dir ${dir} is not a directory`);
+        } catch {
+          return fail(`output_dir ${dir} does not exist; create it first (the server never creates directories)`);
+        }
+        const r = await runSnippet(backupProjectSnippet(dir));
+        if ('result' in r) return r.result;
+        if (typeof r.data['project'] === 'string' && typeof r.data['file_path'] === 'string') {
+          lastBackup = { project: r.data['project'], file_path: r.data['file_path'], at: new Date().toISOString() };
+        }
+        return ok(r.data);
+      }),
+  );
+
+  // 17. duplicate_timeline ------------------------------------------------------------------------
+  server.registerTool(
+    'duplicate_timeline',
+    {
+      title: 'Duplicate the current timeline',
+      description:
+        'Duplicates the current timeline under a new name (Timeline:DuplicateTimeline) and reports whether the duplicate became the current timeline. Use it to version a montage (e.g. "Montage v2") before changing it, instead of editing a timeline in place. Adds a permanent, visible timeline to the open project: refuses unless confirm is true. An existing, empty or invalid new_name makes Resolve return no timeline.',
+      inputSchema: z.object({
+        new_name: z.string().min(1).max(500).describe('Name for the duplicate, e.g. "Montage v2".'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to add this timeline.'),
+      }),
+      outputSchema: z.looseObject({ source: z.string(), name: z.string().optional(), unique_id: z.string().optional(), became_current: z.boolean().optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ new_name, confirm }) =>
+      guard('duplicate_timeline', async () => {
+        if (!confirm) return fail(`refused: duplicating the current timeline as ${JSON.stringify(new_name)} needs confirm=true; ask the user, then call again with confirm=true`, { requested_name: new_name });
+        const r = await runSnippet(duplicateTimelineSnippet(new_name));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 18. create_timeline ---------------------------------------------------------------------------
+  server.registerTool(
+    'create_timeline',
+    {
+      title: 'Create an empty timeline',
+      description:
+        'Creates a new, empty timeline (MediaPool:CreateEmptyTimeline) and makes it current, optionally overriding its frame rate and/or resolution (MediaPool makes the override "custom" for this timeline only; the project\'s defaults apply when none are given). Adds a permanent, visible timeline to the open project: refuses unless confirm is true. An empty, already-used or invalid name makes Resolve return no timeline.',
+      inputSchema: z.object({
+        name: z.string().min(1).max(500).describe('Name for the new timeline.'),
+        frame_rate: z.number().positive().max(1000).optional().describe('Frame rate, e.g. 23.976, 25, 29.97. Omit to keep the project default.'),
+        width: z.int().min(1).max(100_000).optional().describe('Resolution width in pixels. Omit to keep the project default.'),
+        height: z.int().min(1).max(100_000).optional().describe('Resolution height in pixels. Omit to keep the project default.'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to add this timeline.'),
+      }),
+      outputSchema: z.looseObject({
+        name: z.string().optional(),
+        unique_id: z.string().optional(),
+        became_current: z.boolean().optional(),
+        settings_applied: z.boolean().nullable().optional(),
+        settings_error: z.string().nullable().optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ name, frame_rate, width, height, confirm }) =>
+      guard('create_timeline', async () => {
+        if (!confirm) return fail(`refused: creating a timeline named ${JSON.stringify(name)} needs confirm=true; ask the user, then call again with confirm=true`, { requested_name: name });
+        const r = await runSnippet(createTimelineSnippet(name, { frameRate: frame_rate, width, height }));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, settings_applied: r.data['settings_applied'] ?? null, settings_error: r.data['settings_error'] ?? null });
+      }),
+  );
+
+  // 19. get_timeline_settings ----------------------------------------------------------------------
+  server.registerTool(
+    'get_timeline_settings',
+    {
+      title: 'Timeline and project settings',
+      description:
+        'Reads frame rate, resolution (edit and output) and colour science/colour space settings for the current timeline and for the project, side by side (project:GetSettings() and timeline:GetSettings(), the keys that matter for montage work). A timeline key missing from its dict means it follows the project default (useCustomSettings is "0"). Read-only.',
+      inputSchema: z.object({}),
+      outputSchema: z.looseObject({ timeline: z.string(), project_settings: anyRecord, timeline_settings: anyRecord }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async () =>
+      guard('get_timeline_settings', async () => {
+        const r = await runSnippet(timelineSettingsSnippet());
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 20. undo_hint -----------------------------------------------------------------------------------
+  server.registerTool(
+    'undo_hint',
+    {
+      title: 'How to undo',
+      description:
+        'Reports the last backup_project call made this session (project, file path, when) and how to go back manually: there is no scripting undo API, so reverting means restoring a .drp backup (File > Restore Project in Resolve, or ProjectManager:ImportProject/RestoreProject) or switching back to an earlier timeline version with set_current_timeline. Read-only and local; it does not call Resolve.',
+      inputSchema: z.object({}),
+      outputSchema: z.looseObject({ has_backup: z.boolean(), last_backup: anyRecord.nullable().optional(), advice: z.string() }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    () =>
+      guard('undo_hint', async () =>
+        Promise.resolve(
+          ok({
+            has_backup: lastBackup !== undefined,
+            last_backup: lastBackup ?? null,
+            advice: lastBackup
+              ? `Restore ${lastBackup.file_path} (File > Restore Project in Resolve, or ProjectManager:ImportProject/RestoreProject) to go back to the state at ${lastBackup.at}. A newer edit this session that happened after that backup is not covered: call backup_project again before further changes.`
+              : 'No backup_project call has been made this session: there is nothing recorded to restore. Resolve has no scripting undo API; call backup_project before changing a project that is not a scratch project.',
+          }),
+        ),
+      ),
   );
 
   return server;

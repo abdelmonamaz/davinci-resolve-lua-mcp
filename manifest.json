@@ -87,7 +87,12 @@
     { "name": "render_current_timeline", "description": "Queue and start a render of the current timeline into an existing directory, optionally from a named preset; returns the job id." },
     { "name": "get_render_status", "description": "Status, completion percentage and error of one render job, plus whether Resolve is rendering." },
     { "name": "stop_bridge", "description": "Ask the in-Resolve bridge loop to exit cleanly; it must be relaunched from Workspace > Scripts afterwards." },
-    { "name": "scripting_api_docs", "description": "Search Blackmagic's shipped Resolve scripting reference (.pyi signatures, README sections, CHANGELOG) with file and line; flags deprecated and unsupported calls." }
+    { "name": "scripting_api_docs", "description": "Search Blackmagic's shipped Resolve scripting reference (.pyi signatures, README sections, CHANGELOG) with file and line; flags deprecated and unsupported calls." },
+    { "name": "backup_project", "description": "Export the open project to a timestamped .drp file in an existing output directory, with stills and LUTs." },
+    { "name": "duplicate_timeline", "description": "Duplicate the current timeline under a new name; requires confirm=true." },
+    { "name": "create_timeline", "description": "Create a new, empty timeline, optionally with a custom frame rate and resolution; requires confirm=true." },
+    { "name": "get_timeline_settings", "description": "Frame rate, resolution and colour science/colour space settings for the current timeline and the project, side by side." },
+    { "name": "undo_hint", "description": "The last backup_project call this session and how to restore it; Resolve has no scripting undo API." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

@@ -98,8 +98,13 @@ https://github.com/user-attachments/assets/febdf2b9-8e0d-4fbf-8462-0d6ecd98c829
 | `get_render_status` | Status, completion percentage and error of one render job, plus whether Resolve is rendering | `job_id` | read-only |
 | `stop_bridge` | Asks the bridge to exit cleanly; relaunch it from `Workspace > Scripts` afterwards | none | writes |
 | `scripting_api_docs` | Searches Blackmagic's shipped scripting reference (`.pyi` signatures, README sections, CHANGELOG) with file and line; flags deprecated and unsupported calls | `query`; `limit` 1..10 (default 5) | read-only |
+| `backup_project` | Exports the open project to a timestamped `.drp` file (with stills and LUTs) in an existing output directory | `output_dir` (absolute, must exist) | writes |
+| `duplicate_timeline` | Duplicates the current timeline under a new name and reports whether the duplicate became current | `new_name`; `confirm` must be `true` | writes |
+| `create_timeline` | Creates a new, empty timeline and makes it current, optionally with a custom frame rate and/or resolution | `name`; `frame_rate`, `width`, `height` (all optional); `confirm` must be `true` | writes |
+| `get_timeline_settings` | Frame rate, resolution (edit and output) and colour science/colour space settings for the current timeline and the project, side by side | none | read-only |
+| `undo_hint` | The last `backup_project` call this session and how to restore it by hand; Resolve has no scripting undo API | none | read-only |
 
-Every tool declares its access hints to the client. `delete_markers` refuses without `confirm: true`, and Claude is told to ask you first; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
+Every tool declares its access hints to the client. `delete_markers` refuses without `confirm: true`, and Claude is told to ask you first; `duplicate_timeline` and `create_timeline` add a permanent, visible timeline to the project and also refuse without `confirm: true`; `run_lua` takes no confirmation and is flagged destructive so the client can warn. Results are JSON with a matching `structuredContent`; the paginated tools (`list_media_pool_clips`, `get_timeline_items`) report `total`, `offset`, `limit` and `truncated`, and every failure names the next step instead of throwing.
 
 Marker colours: Blue, Cyan, Green, Yellow, Red, Pink, Purple, Fuchsia, Rose, Lavender, Sky, Mint, Lemon, Sand, Cocoa, Cream.
 
@@ -290,8 +295,8 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 
 Layout:
 
-- `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 600 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 15 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
+- `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 630 lines.
+- `src/`: the TypeScript server. `server.ts` holds the 20 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

@@ -49,7 +49,8 @@ const TOOL_NAMES = [
   'resolve_status', 'run_lua', 'get_project_info', 'list_projects', 'list_timelines',
   'list_media_pool_clips', 'get_timeline_items', 'add_marker', 'delete_markers',
   'set_current_timeline', 'open_project', 'render_current_timeline', 'get_render_status',
-  'stop_bridge', 'scripting_api_docs',
+  'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
+  'get_timeline_settings', 'undo_hint',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -223,6 +224,8 @@ const st = {
   stateDir: process.env.RLB_STATE_DIR || join(homedir(), '.davinci-resolve-lua-mcp'),
   projectName: undefined,
   smokeId: undefined,
+  duplicateId: undefined,
+  createId: undefined,
   prevTimelineId: undefined,
   prevTimelineName: undefined,
   prevPage: undefined,
@@ -232,6 +235,8 @@ const st = {
 
 function manualCleanup() {
   const parts = [`delete the timeline "${SMOKE_TIMELINE}"${st.smokeId ? ` (unique id ${st.smokeId})` : ''} from the Media Pool`];
+  if (st.duplicateId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-dup" (unique id ${st.duplicateId})`);
+  if (st.createId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-settings" (unique id ${st.createId})`);
   if (st.jobId) parts.push(`remove render job ${st.jobId} from the Deliver page render queue`);
   if (st.renderDir) parts.push(`delete ${st.renderDir}`);
   if (st.prevTimelineName) parts.push(`make ${JSON.stringify(st.prevTimelineName)} the current timeline again`);
@@ -239,7 +244,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 15 tools', async () => {
+  await check('tools/list has the 20 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -336,6 +341,22 @@ async function smoke() {
     return `${projects.length} project(s) in folder ${JSON.stringify(r.data.folder)}, current ${JSON.stringify(cur.name)}`;
   });
 
+  await check('get_timeline_settings', async () => {
+    const r = await call('get_timeline_settings');
+    expect(!r.isError, r.data.error ?? r.text);
+    expect(typeof r.data.timeline === 'string', `no timeline name: ${JSON.stringify(r.data)}`);
+    expect(r.data.project_settings && typeof r.data.project_settings === 'object', 'no project_settings');
+    expect(r.data.timeline_settings && typeof r.data.timeline_settings === 'object', 'no timeline_settings');
+    return `timeline ${JSON.stringify(r.data.timeline)}, project fps ${r.data.project_settings.timelineFrameRate}, timeline fps ${r.data.timeline_settings.timelineFrameRate ?? '(project default)'}`;
+  });
+
+  await check('undo_hint reports no backup yet (fresh server process)', async () => {
+    const r = await call('undo_hint');
+    expect(!r.isError, r.data.error ?? r.text);
+    expect(r.data.has_backup === false && r.data.last_backup === null, `expected no backup yet: ${JSON.stringify(r.data)}`);
+    return r.data.advice;
+  });
+
   const noClash = await check(`list_timelines and no pre-existing ${SMOKE_TIMELINE}`, async () => {
     const r = await call('list_timelines');
     expect(!r.isError, r.data.error ?? r.text);
@@ -364,6 +385,60 @@ return { name = tl:GetName(), unique_id = tl:GetUniqueId(), start_frame = tl:Get
       return `unique id ${r.unique_id}, frames ${r.start_frame}..${r.end_frame}, current, page ${r.page}`;
     });
     if (!created) return 1;
+
+    await check('backup_project writes a timestamped .drp', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'bridge-smoke-backup-'));
+      try {
+        const r = await call('backup_project', { output_dir: dir }, 60);
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(typeof r.data.file_path === 'string' && existsSync(r.data.file_path), `no file at ${JSON.stringify(r.data.file_path)}`);
+        expect(r.data.project === st.projectName, `backed up project ${JSON.stringify(r.data.project)}, expected ${JSON.stringify(st.projectName)}`);
+        return `${r.data.file_path} (with_stills_and_luts ${r.data.with_stills_and_luts})`;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    await check('undo_hint reflects the backup just made', async () => {
+      const r = await call('undo_hint');
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(r.data.has_backup === true && r.data.last_backup && r.data.last_backup.project === st.projectName, `expected a backup recorded: ${JSON.stringify(r.data)}`);
+      return r.data.advice;
+    });
+
+    await check('duplicate_timeline refuses without confirm', async () => {
+      const r = await call('duplicate_timeline', { new_name: `${SMOKE_TIMELINE}-dup` });
+      expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+      expect(/confirm/i.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      return String(r.data.error);
+    });
+
+    await check(`duplicate_timeline ${SMOKE_TIMELINE} with confirm=true`, async () => {
+      const r = await call('duplicate_timeline', { new_name: `${SMOKE_TIMELINE}-dup`, confirm: true });
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(typeof r.data.unique_id === 'string' && r.data.unique_id.length > 0, `unexpected result ${JSON.stringify(r.data)}`);
+      st.duplicateId = r.data.unique_id;
+      expect(r.data.name === `${SMOKE_TIMELINE}-dup`, `name ${JSON.stringify(r.data.name)}`);
+      return `source ${JSON.stringify(r.data.source)}, unique id ${r.data.unique_id}, became_current ${r.data.became_current}`;
+    });
+
+    await check('create_timeline refuses without confirm', async () => {
+      const r = await call('create_timeline', { name: `${SMOKE_TIMELINE}-settings` });
+      expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+      expect(/confirm/i.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      return String(r.data.error);
+    });
+
+    await check(`create_timeline ${SMOKE_TIMELINE}-settings with custom frame rate/resolution`, async () => {
+      const r = await call('create_timeline', { name: `${SMOKE_TIMELINE}-settings`, frame_rate: 23.976, width: 3840, height: 2160, confirm: true });
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(typeof r.data.unique_id === 'string' && r.data.unique_id.length > 0, `unexpected result ${JSON.stringify(r.data)}`);
+      st.createId = r.data.unique_id;
+      // Resolve can refuse a frame-rate/resolution combo outright (project-dependent, measured); the
+      // tool must still report that cleanly rather than throw, which is what this checks.
+      if (r.data.settings_applied !== true) return new Info(`Resolve rejected the custom settings: ${r.data.settings_error}`);
+      return `unique id ${r.data.unique_id}, became_current ${r.data.became_current}, settings_applied true`;
+    });
 
     let content = 'none';
     await check(`content on ${SMOKE_TIMELINE} (generator, else a root-bin clip)`, async () => {
@@ -591,6 +666,10 @@ if project:IsRenderingInProgress() then project:StopRendering(); r.stopped_rende
 ${st.jobId ? `r.job_deleted = project:DeleteRenderJob(${luaStr(st.jobId)})` : ''}
 ${st.prevTimelineId ? `local prev = find_tl(${luaStr(st.prevTimelineId)})
 if prev then r.restored_timeline = project:SetCurrentTimeline(prev) else r.restored_timeline = "previous timeline not found" end` : ''}
+${st.duplicateId ? `local dup = find_tl(${luaStr(st.duplicateId)})
+if dup then r.duplicate_deleted = project:GetMediaPool():DeleteTimelines({ dup }) else r.duplicate_deleted = "absent" end` : ''}
+${st.createId ? `local created2 = find_tl(${luaStr(st.createId)})
+if created2 then r.created_deleted = project:GetMediaPool():DeleteTimelines({ created2 }) else r.created_deleted = "absent" end` : ''}
 local smoke = find_tl(id)
 if smoke then r.deleted_timeline = project:GetMediaPool():DeleteTimelines({ smoke }) else r.deleted_timeline = "absent" end
 ${st.prevPage ? `if resolve:GetCurrentPage() ~= ${luaStr(st.prevPage)} then r.page_restored = resolve:OpenPage(${luaStr(st.prevPage)}) end` : ''}
@@ -603,11 +682,13 @@ return r`);
     }
     expect(r.deleted_timeline === true || r.deleted_timeline === 'absent', `DeleteTimelines returned ${JSON.stringify(r.deleted_timeline)}. ${manualCleanup()}`);
     expect(r.smoke_present === false, `${SMOKE_TIMELINE} is still present. ${manualCleanup()}`);
+    if (st.duplicateId) expect(r.duplicate_deleted === true || r.duplicate_deleted === 'absent', `duplicate DeleteTimelines returned ${JSON.stringify(r.duplicate_deleted)}. ${manualCleanup()}`);
+    if (st.createId) expect(r.created_deleted === true || r.created_deleted === 'absent', `create_timeline DeleteTimelines returned ${JSON.stringify(r.created_deleted)}. ${manualCleanup()}`);
     if (st.jobId) expect(r.job_deleted === true, `DeleteRenderJob returned ${JSON.stringify(r.job_deleted)}; remove job ${st.jobId} from the render queue by hand`);
     if (st.prevTimelineId) expect(r.restored_timeline === true, `restoring the previous timeline: ${JSON.stringify(r.restored_timeline)}`);
     if (st.prevPage) expect(r.page === st.prevPage, `page is ${r.page}, expected ${st.prevPage}`);
     if (st.renderDir) rmSync(st.renderDir, { recursive: true, force: true });
-    return `timeline deleted${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
+    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
   });
 }
 

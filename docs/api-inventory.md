@@ -1,0 +1,184 @@
+# API inventory for `PLAN-resolve-montage-ia.md`
+
+> Phase 0, step 6/7 of `../../PLAN-resolve-montage-ia.md`. Every signature below is copied from the
+> `.pyi` actually installed on this machine, never recalled from memory (the project's own rule:
+> "Before writing any Lua, read the shipped docs"). Line numbers are in
+> `C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\DaVinciResolveScript.pyi`
+> on Resolve Free **21.2.2.9**, Windows 11 — re-check them against the installed copy on a different
+> build before trusting a line number. "Mesuré" rows were run live via `run_lua` against the bridge
+> (0.4.0) against the open scratch project ("New Project 1"); the Lua is kept in `.out/probe_*.mjs`
+> (git-ignored, throwaway) for re-running, not in the test suite.
+
+## Corrections importantes par rapport au plan
+
+Le plan (§1.0, Phase 0 step 6, Phase 4) suppose `TimelineItem:SetProperty(key, value)` /
+`GetProperty(key)` et `Project:SetSetting(key, value)` / `GetSetting(key)`, à la clé. **Ce n'est pas
+ce que ce `.pyi` expose** :
+
+| Supposé par le plan | Réel (mesuré dans le `.pyi`) |
+|---|---|
+| `TimelineItem:SetProperty(key, value)` / `GetProperty(key)` | `TimelineItem:SetProperties(dict)` / `GetProperties()` — tout le dictionnaire à la fois (pyi:3058-3063), déjà la convention documentée dans `CLAUDE.md` pour `GetSettings()` |
+| `Project:SetSetting(key, value)` / `GetSetting(key)` | `Project:SetSettings(dict)` / `GetSettings()` (pyi:2374-2377) |
+| `Timeline:SetSetting(key, value)` / `GetSetting(key)` | `Timeline:SetSettings(dict)` / `GetSettings()` (pyi:2869-2872) |
+| « L'option Output Blanking est-elle accessible par une clé de réglage de la timeline ? » (Q4) | Ce n'est pas une clé de réglage : c'est une méthode dédiée **par clip**, `TimelineItem:SetOutputBlanking({Top,Bottom,Left,Right})` / `GetOutputBlanking()` (pyi:3262-3267), plus `SetUseTimelineForOutputBlanking(bool)` / `GetUseTimelineForOutputBlanking()` (pyi:3268-3273) |
+
+Conséquence pour la Phase 4/5 : tout outil `set_clip_properties` doit lire l'état courant avec
+`GetProperties()`, fusionner les clés demandées, puis `SetProperties(merged)` — jamais une seule
+clé isolée, sous peine d'écraser les autres propriétés du clip (bug de premier ordre à éviter dans
+le snippet Lua).
+
+**Trouvailles non prévues par le plan**, aussi dans le `.pyi` de cette version, qui simplifient
+plusieurs phases :
+
+- `TimelineItem:GetFades()` / `SetFades({FadeIn, FadeOut})` (pyi:3280-3285) : durée de fondu en
+  entrée/sortie **directement par clip**, sans passer par la richesse de l'import `.otio` (Q2) ni
+  par Fusion. Change le risque "L'import .otio perd des transitions" (§9) : les fondus simples n'ont
+  plus besoin de l'import pour exister, `add_fade` peut être un outil autonome de la Phase 4.
+- `TimelineItem:SmartReframe()` (pyi:3205-3207) : recadrage par suivi du sujet, **fait par Resolve
+  lui-même**, pas par `[B] reframe_plan`/OpenCV. Nécessite d'abord que la timeline soit au bon ratio
+  avec `timelineInputResMismatchBehavior = "scaleToCrop"` (mentionné dans sa propre docstring).
+  À mesurer avant de construire `[B] reframe_plan` : si `SmartReframe` donne un résultat correct,
+  toute la Phase "vertical/9:16" simplifie énormément (plus besoin de MediaPipe/OpenCV côté [B]).
+- `TimelineItem:Stabilize()`, `RippleDeleteSilence()`, `ApplyAutoColor()`/`SetAutoColorEnabled()`,
+  `AnalyzeAudioLevels(standard)`, `GetVoiceIsolationState()`/`SetVoiceIsolationState()` (pyi:3142,
+  3163-3174, 3202-3204, 3253-3258, 3286-3288) : stabilisation, suppression des silences, balance
+  automatique, isolation de voix, tous exposés par script sans passer par `[B]`.
+- `AudioDialogueLeveler*`, `AudioVoiceIsolation*` dans `TimelineItemProperties` (pyi:1422-1437) :
+  les mêmes fonctions audio, mais via `SetProperties` plutôt qu'un appel dédié — à choisir entre les
+  deux aux Phase 4/7.
+
+## Q1 à Q6 — où ça en est
+
+| # | Question | Statut | Résultat |
+|---|---|---|---|
+| Q1 | `ExportCurrentFrameAsStill` fonctionne-t-il depuis le pont ? | **mesuré : oui** | `project:ExportCurrentFrameAsStill(path)` → `true`, fichier PNG réellement écrit (6 232 017 octets sur un plan "Solid Color" plein cadre 4K), lu ensuite par Node (`existsSync`/`statSync`) à l'extérieur de Resolve. Testé en `.png` uniquement ; `.jpg`/`.tif` non essayés. Le fichier atterrit bien dans `workspace_root` si le chemin donné y pointe (le chemin n'a pas besoin d'être dans l'état du pont) |
+| Q2 | `ImportTimelineFromFile` en `.otio` conserve-t-il fondus, pistes multiples, overlays, sourdine ? | **partiellement mesuré** | Un aller-retour réel (`Timeline:Export` → `MediaPool:ImportTimelineFromFile` du même fichier) sur une timeline à 2 plans simples (même clip, deux plages source, un seul track vidéo) conserve exactement la structure : 2 items de type `video` avant et après, aucune perte. **La richesse (transition, overlay sur V2, fondu) reste non mesurée** : la tentative de construire une Cross Dissolve (`TimelineItem:AddTransition`) a échoué silencieusement (`nil`, pas d'erreur — probablement faute de marge source : les deux plans utilisaient des plages contiguës sans recouvrement pour la transition) et l'ajout d'un plan sur V2 via `AppendToTimeline(..., recordFrame=...)` a aussi échoué silencieusement ; les deux sont à corriger côté script de test (valeurs de `recordFrame`/marge de montage), pas forcément une limite de Resolve ou de l'OTIO. `TimelineItem:SetFades` (ci-dessus) réduit l'enjeu pour les fondus simples : ils n'ont plus besoin de dépendre de la réponse à Q2 |
+| Q3 | Les compositions Fusion sont-elles modifiables par script ? | **mesuré : oui, sur un vrai clip vidéo** | `TimelineItem:AddFusionComp()` renvoie `nil` sur un clip "Solid Color" (type `generator`) mais un objet `userdata` réel sur un clip de type `video` (le clip déjà présent dans le projet, apposé sur une timeline neuve via `AppendToTimeline`) : `fusion_comp_ok=true`, `fusion_comp_present=true`, `fusion_comp_type="userdata"`. Donc **le `nil` initial était spécifique aux générateurs, pas une restriction Free/bac à sable**. Reste non mesuré : piloter le comp plus loin (`comp:AddTool`, images clés) — hors du `.pyi` de ce projet, sur l'API Fusion elle-même (non couverte par `scripting_api_docs`). `TimelineItem:SmartReframe()` a aussi été essayé sur ce même clip réel : l'appel ne lève pas d'erreur mais renvoie `false` (pas de reframe effectué) sans avoir d'abord mis `timelineInputResMismatchBehavior = "scaleToCrop"` comme sa docstring l'exige — à refaire avec ce réglage avant de conclure |
+| Q4 | L'option Output Blanking est-elle accessible par une clé de réglage de la timeline ? | **mesuré : non — mais mieux, une méthode dédiée existe** | Aucune des 159 clés de `project:GetSettings()` ni des 159 clés de `timeline:GetSettings()` ne contient "blank", "pillar" ou "letterbox". En fait Output Blanking est une méthode par clip : `TimelineItem:SetOutputBlanking`/`GetOutputBlanking` (voir "Corrections" ci-dessus) |
+| Q5 | Existe-t-il une clé de volume audio par clip ? | **mesuré (dans le `.pyi`) : oui** | `TimelineItemProperties.AudioVolume: float` (-100.0 à 30.0 dB) et `AudioVolumeEnabled: bool` (pyi:1408-1411), réglables via `SetProperties`. Le repli Phase 7 (musique pré-mixée uniquement par `[B]`) n'est plus la seule option : un outil `set_clip_audio` dans [A] peut régler le niveau directement |
+| Q6 | Quelles clés de propriété existent vraiment dans `SetProperty` (désormais `SetProperties`) pour cette version ? | **mesuré (dans le `.pyi`) : liste complète** | `TimelineItemProperties` (pyi:1348-1445) : `TransformEnabled`, `Pan`, `Tilt`, `ZoomX`, `ZoomY`, `ZoomGang`, `RotationAngle`, `AnchorPointX/Y`, `Pitch`, `Yaw`, `FlipX/Y`, `CroppingEnabled`, `CropLeft/Right/Top/Bottom`, `CropSoftness`, `CropRetain`, `DynamicZoomEnabled`, `DynamicZoomEase`, `CompositeEnabled`, `CompositeMode`, `Opacity`, `LensCorrectionEnabled`, `Distortion`, `RetimeAndScalingEnabled`, `RetimeProcess`, `MotionEstimation`, `Scaling`, `ResizeFilter`, `AudioVolumeEnabled`, `AudioVolume`, `AudioPanEnabled`, `AudioPan`, `AudioPitchEnabled`, `AudioPitchSemiTones/Cents`, `AudioVoiceIsolationEnabled/Amount`, `AudioDialogueLeveler*` (5 clés), `TransitionType/Category/Duration/Alignment` (lecture/écriture partielle, voir leurs docstrings individuelles pour ce qui est en lecture seule) |
+
+**Point d'attention mesuré en marge de Q3** : `Timeline:InsertGeneratorIntoTimeline("Solid Color")`
+fonctionne et crée un `TimelineItem` sans aucun média importé — pratique pour continuer à mesurer
+(Q2, Q3 avec un clip `video` réel n'est pas remplaçable par un générateur) sans toucher à un vrai
+projet.
+
+## Signatures par domaine (plan §Phase 0 step 6)
+
+### Navigation
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `Project:GetCurrentTimeline` | `def GetCurrentTimeline(self) -> Timeline` (pyi:2266) | existe, déjà utilisé par le pont |
+| `Timeline:SetCurrentTimecode` | `def SetCurrentTimecode(self, timecode: str) -> bool` (pyi:3349) | existe, non mesuré par ce projet |
+| `Timeline:GetCurrentTimecode` | `def GetCurrentTimecode(self) -> str` (pyi:3346) | existe |
+| `Resolve:OpenPage` | `def OpenPage(self, pageName: str) -> bool` (pyi:2047) | existe ; CLAUDE.md note déjà qu'un rendu laisse Resolve sur Deliver sans appel à `OpenPage` |
+
+### Capture
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `Project:ExportCurrentFrameAsStill` | `def ExportCurrentFrameAsStill(self, filePath: str) -> bool` (pyi:2440) | **mesuré fonctionnel** (Q1) |
+| `Timeline:GrabStill` | `def GrabStill(self) -> GalleryStill` (pyi:2854, aussi 3361/3679 sur d'autres classes) | existe, non mesuré (nécessite ensuite `GalleryStillAlbum:ExportStills`) |
+| `GalleryStillAlbum:ExportStills` | `def ExportStills(self, galleryStill: list[GalleryStill], folderPath: str, filePrefix: str, format: str) -> bool` (pyi:3559) | existe, non mesuré |
+
+### Médias
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `MediaStorage:AddItemListToMediaPool` | `def AddItemListToMediaPool(self, itemInfos: list[MediaStorageItemInfo]) -> list[MediaPoolItem]` (pyi:3628) | existe, non mesuré |
+| `MediaPool:ImportMedia` | `def ImportMedia(self, clipInfos: list[ImportClipInfo]) -> list[MediaPoolItem]` (pyi:2554) | existe, non mesuré (voir `ImportClipInfo` pour les champs exacts avant de l'utiliser) |
+| `MediaPool:AddSubFolder` | `def AddSubFolder(self, folder: Folder, name: str) -> Folder \| None` (pyi:2479) | existe ; CLAUDE.md note déjà qu'il rend le nouveau dossier courant et autorise les doublons |
+| `MediaPool:SetCurrentFolder` | `def SetCurrentFolder(self, folder: Folder) -> bool` (pyi:2488) | existe |
+| `MediaPoolItem:GetClipProperty` / `SetClipProperty` | `def GetClipProperty(self, propertyName: str \| None = None, options: ClipPropertyOptions \| None = None) -> str \| ClipProperties` / `def SetClipProperty(self, propertyName: str, propertyValue: str) -> bool` (pyi:2674/2677) | existe — **ce sont bien des méthodes à la clé, contrairement à `TimelineItem:SetProperties`** ; ne pas confondre les deux conventions |
+
+### Timeline
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `MediaPool:CreateEmptyTimeline` | `def CreateEmptyTimeline(self, name: str, timecode: str \| None = None) -> Timeline \| None` (pyi:2500) | existe, déjà utilisé par le pont (`acquire_channel`) et par les sondes de cette session |
+| `MediaPool:CreateTimelineFromClips` | `def CreateTimelineFromClips(self, name: str, clipInfos: list[CreateTimelineClipInfo]) -> Timeline` (pyi:2494) | existe, non mesuré |
+| `MediaPool:AppendToTimeline` | `def AppendToTimeline(self, clipInfos: list[AppendClipInfo]) -> list[TimelineItem]` (pyi:2497) | existe, non mesuré |
+| `MediaPool:ImportTimelineFromFile` | `def ImportTimelineFromFile(self, filePath: str, importOptions: ImportOptions \| None = None) -> Timeline` (pyi:2503) | **mesuré fonctionnel** sur un `.otio` marqueur-seul, y compris écrit à la main (pont 0.4.0) ; richesse (Q2) non mesurée |
+| `Timeline:DuplicateTimeline` | `def DuplicateTimeline(self, timelineName: str) -> Timeline` (pyi:2851) | existe |
+| `Timeline:AddTrack` / `SetTrackName` | `def AddTrack(self, trackType: TrackType, subTrackType: str \| None = None) -> bool` / `def SetTrackName(self, trackType: TrackType, trackIndex: int, name: str) -> bool` (pyi:2803/2848) | existe |
+| `Timeline:SetSettings` / `GetSettings` | `def SetSettings(self, settings: TimelineSettings) -> bool` / `def GetSettings(self) -> TimelineSettings \| ProjectSettings` (pyi:2872/2869) | **corrige le plan** (qui disait `SetSetting`/`GetSetting`) ; 159 clés mesurées sur la timeline de test, aucune de blanking |
+| `Timeline:Export` | `def Export(self, fileName: str, exportType: TimelineExportType, exportSubtype: TimelineExportSubtype) -> bool` (pyi:2866) | existe, déjà utilisé par le pont (canal de réponse) |
+
+### Clip dans la timeline
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `TimelineItem:SetProperties` / `GetProperties` | `def SetProperties(self, properties: TimelineItemProperties) -> bool` / `def GetProperties(self) -> TimelineItemProperties` (pyi:3058/3061) | existe — **corrige le plan**, voir "Corrections importantes" |
+| `TimelineItem:SetClipEnabled` / `GetClipEnabled` | `def SetClipEnabled(self, enabled: bool) -> bool` / `def GetClipEnabled(self) -> bool` (pyi:3181/3178) | existe |
+| `TimelineItem:SetClipColor` | `def SetClipColor(self, colorName: ClipColor) -> bool` (pyi:3091) | existe |
+| `TimelineItem:SetFades` / `GetFades` | `def SetFades(self, fades: FadeInfo) -> bool` / `def GetFades(self) -> FadeInfo` (pyi:3283/3280) | existe, **non prévu par le plan**, voir "Trouvailles" |
+| `TimelineItem:SetOutputBlanking` / `GetOutputBlanking` | `def SetOutputBlanking(self, outputBlanking: OutputBlanking) -> bool` / `def GetOutputBlanking(self) -> OutputBlanking` (pyi:3262/3265) | existe, **répond à Q4 mieux que prévu** |
+| `TimelineItem:SmartReframe` | `def SmartReframe(self) -> bool` (pyi:3205) | existe, non mesuré, **candidat pour remplacer `[B] reframe_plan`** |
+
+### Couleur
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `TimelineItem:SetCDL` / `GetCDL` | `def SetCDL(self, CDL: CDL) -> bool` / `def GetCDL(self, nodeIndex: int) -> CDL` (pyi:3127/3130) | existe |
+| `TimelineItem:CopyGrades` | `def CopyGrades(self, tgtTimelineItems: list[TimelineItem]) -> bool` (pyi:3160) | existe |
+| `TimelineItem:AddVersion` / `LoadVersionByName` | `def AddVersion(self, versionName: str, versionType: int) -> bool` / `def LoadVersionByName(self, versionName: str, versionType: int) -> bool` (pyi:3121/3118) | existe |
+| `Graph:SetLUT` / `GetNumNodes` / `ApplyGradeFromDRX` / `ResetAllGrades` | `def SetLUT(self, nodeIndex: int, lutPath: str) -> bool` / `def GetNumNodes(self) -> int` / `def ApplyGradeFromDRX(self, path: str, gradeMode: int, applyToAllLayers = False, keyframeMode = Resolve.KEYFRAME_MODE_ALL) -> bool` / `def ResetAllGrades(self) -> bool` (pyi:3571/3568/3607/3610) | existe ; `TimelineItem:GetNodeGraph(layerIdx=None) -> Graph` (pyi:3208) est le point d'entrée |
+| `Project:RefreshLUTList` | `def RefreshLUTList(self) -> bool` (pyi:2428) | existe |
+
+### Fusion
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `TimelineItem:AddFusionComp` | `def AddFusionComp(self) -> FusionComp` (pyi:3010) | **mesuré : renvoie `nil` sur un clip générateur**, voir Q3 |
+| `TimelineItem:ImportFusionComp` / `GetFusionCompByIndex` | `def ImportFusionComp(self, path: str) -> FusionComp` / `def GetFusionCompByIndex(self, compIndex: int) -> FusionComp \| None` (pyi:3097/3004) | existe, non mesuré |
+| `FusionComp` (classe) | `class FusionComp: ...` (pyi:3834) — **aucune méthode documentée dans ce `.pyi`** | l'API Fusion elle-même (`comp:AddTool`, `tool:SetInput`...) est hors du périmètre de ce fichier et de `scripting_api_docs` |
+
+### Titres et générateurs
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `Timeline:InsertGeneratorIntoTimeline` | `def InsertGeneratorIntoTimeline(self, generatorName: str) -> TimelineItem` (pyi:2884) | **mesuré fonctionnel** avec `"Solid Color"` (type `generator`, pas de média requis) |
+| `Timeline:InsertFusionGeneratorIntoTimeline` | `def InsertFusionGeneratorIntoTimeline(self, generatorName: str) -> TimelineItem` (pyi:2887) | existe, non mesuré |
+| `Timeline:InsertTitleIntoTimeline` / `InsertFusionTitleIntoTimeline` | `def InsertTitleIntoTimeline(self, titleName: str) -> TimelineItem` / `def InsertFusionTitleIntoTimeline(self, titleName: str) -> TimelineItem` (pyi:2896/2899) | existe, non mesuré ; noms de titres acceptés inconnus (pas de liste dans le README) |
+
+### Sous-titres
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `Timeline:CreateSubtitlesFromAudio` | `def CreateSubtitlesFromAudio(self, autoCaptionSettings: AutoCaptionSettings \| None = None) -> bool` (pyi:2902) | existe, non mesuré |
+| `MediaPoolItem:TranscribeAudio` | `def TranscribeAudio(self, useSpeakerDetection: bool \| None = None, transcribeAsNestedClip = False) -> bool` (pyi:2683) | existe dans ce `.pyi` (contrairement à l'hypothèse du plan "probablement Studio seulement") — **le `.pyi` ne distingue pas Free/Studio** ; à confirmer par un essai réel, pas par la présence de la signature |
+
+### Projet
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `ProjectManager:ExportProject` / `SaveProject` | `def ExportProject(self, projectName: str, filePath: str, withStillsAndLUTs = True) -> bool` (pyi:2215) / `def SaveProject(self) -> bool` (pyi:2188) | existe |
+| `Project:SetSettings` / `GetSettings` | `def SetSettings(self, settings: ProjectSettings) -> bool` / `def GetSettings(self) -> ProjectSettings` (pyi:2377/2374) | **corrige le plan** (qui disait `SetSetting`/`GetSetting`) ; 159 clés mesurées, voir `ProjectSettings` (pyi:656) pour la liste complète incluant `timelineInputResMismatchBehavior` |
+
+### Rendu
+
+| Appel | Signature (`.pyi`) | Statut |
+|---|---|---|
+| `Project:SetRenderSettings` / `LoadRenderPreset` / `AddRenderJob` / `StartRendering` / `GetRenderJobStatus` / `GetRenderPresetList` | pyi:2368/2326/2350/2341/2380/2323 | existe, déjà utilisé par `render_current_timeline`/`get_render_status` |
+
+## Mesures restantes avant de fermer la Phase 0
+
+Un vrai clip vidéo (`C:\Users\Azaie\Videos\Timeline 1.mp4`, 1920x1080, 25 fps, 432 images, H.264
+8 bits) était déjà présent dans le projet scratch ("New Project 1") — probablement un reliquat
+d'une passe de `claude_diag`/smoke test antérieure — et a servi à mesurer Q3 ci-dessus sans qu'il
+soit nécessaire de demander un fichier à l'utilisateur.
+
+1. Q2, volet richesse : reconstruire la Cross Dissolve et l'overlay V2 qui ont échoué
+   silencieusement ici (probablement `recordFrame`/marge de montage mal calculés côté script de
+   sonde, pas une limite de Resolve) et refaire l'aller-retour export/import pour voir si la
+   transition et l'opacité survivent.
+2. `SmartReframe()` avec `timelineInputResMismatchBehavior = "scaleToCrop"` réglé au préalable —
+   décide si `[B] reframe_plan` (OpenCV) reste nécessaire ou peut être abandonné.
+3. `AppendToTimeline`/`CreateTimelineFromClips`/`ImportMedia` avec un fichier fraîchement importé
+   (pas déjà dans le Media Pool), pour fixer les champs exacts de
+   `AppendClipInfo`/`CreateTimelineClipInfo`/`ImportClipInfo` avant d'écrire
+   `import_media`/`append_clips` (Phase 4).
+
+Aucun de ces trois points ne bloque le début de la Phase 1 (`backup_project`, `duplicate_timeline`,
+`create_timeline`, `get_timeline_settings`), qui n'a besoin d'aucune des réponses Q1 à Q6.

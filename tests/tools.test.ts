@@ -1,4 +1,4 @@
-// The 15 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 20 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 15 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 20 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -104,12 +104,12 @@ test('tools/list: exactly the 15 tools, each with title, hints and openWorldHint
       assert.ok(!/always|you must|never call/i.test(t.description ?? ''), `${t.name} description describes, it does not instruct`);
     }
     const byName = Object.fromEntries(tools.map((t) => [t.name, t.annotations ?? {}]));
-    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs']) {
+    for (const n of ['resolve_status', 'get_project_info', 'list_projects', 'list_timelines', 'list_media_pool_clips', 'get_timeline_items', 'get_render_status', 'scripting_api_docs', 'get_timeline_settings', 'undo_hint']) {
       assert.equal(byName[n]?.readOnlyHint, true, `${n} read-only`);
       assert.equal(byName[n]?.destructiveHint, false);
     }
     for (const n of ['run_lua', 'delete_markers']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
-    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge']) {
+    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
     }
@@ -326,6 +326,79 @@ test('write tools: markers, timeline switch, project switch and stop', async () 
     assert.equal(stopped['stopped'], true);
     assert.equal(stopped['session'], 'sess');
     assert.equal(stub.calls[stub.calls.length - 1]?.op, 'stop');
+  } finally {
+    await r.close();
+  }
+});
+
+test('Phase 1: backup_project, duplicate_timeline, create_timeline, get_timeline_settings, undo_hint', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: true, project: 'Demo', file_path: '/x/Demo_20260101T000000Z.drp', with_stills_and_luts: true } },
+    { result: { ok: true, source: 'TL', name: 'Montage v2', unique_id: 'd1', became_current: true } },
+    { result: { ok: false, error: 'DuplicateTimeline returned nil: the name may already be used by another timeline, be empty, or contain invalid characters', source: 'TL', requested_name: 'TL' } },
+    { result: { ok: true, name: 'Montage v1', unique_id: 'c1', became_current: true, settings_applied: null, settings_error: null } },
+    { result: { ok: true, name: 'Montage v1', unique_id: 'c2', became_current: true, settings_applied: true, settings_error: null } },
+    { result: { ok: true, timeline: 'TL', timeline_unique_id: 't1', project_settings: { timelineFrameRate: 25 }, timeline_settings: {} } },
+  );
+  const r = await rig(stub);
+  try {
+    const backed = structured(await r.client.callTool({ name: 'backup_project', arguments: { output_dir: r.dirs.root } }));
+    assert.equal(backed['project'], 'Demo');
+    assert.equal(backed['file_path'], '/x/Demo_20260101T000000Z.drp');
+    assert.match(stub.lastCode(), /ExportProject\(name, file_path, true\)/);
+    assert.match(stub.lastCode(), /os\.date\("!%Y%m%dT%H%M%SZ"\)/);
+
+    const missingDir = await r.client.callTool({ name: 'backup_project', arguments: { output_dir: path.join(r.dirs.root, 'nope') } });
+    assert.equal(missingDir.isError, true);
+    assert.match(text(missingDir), /does not exist/);
+    assert.equal(stub.calls.length, 1, 'the missing-directory case never reached the bridge');
+
+    const refusedDup = await r.client.callTool({ name: 'duplicate_timeline', arguments: { new_name: 'Montage v2' } });
+    assert.equal(refusedDup.isError, true);
+    assert.match(text(refusedDup), /confirm=true/);
+    assert.equal(stub.calls.length, 1, 'refusal never reaches the bridge');
+    const dup = structured(await r.client.callTool({ name: 'duplicate_timeline', arguments: { new_name: 'Montage v2', confirm: true } }));
+    assert.equal(dup['became_current'], true);
+    assert.match(stub.lastCode(), /DuplicateTimeline\(new_name\)/);
+
+    const dupClash = await r.client.callTool({ name: 'duplicate_timeline', arguments: { new_name: 'TL', confirm: true } });
+    assert.equal(dupClash.isError, true);
+    assert.match(text(dupClash), /name may already be used/);
+
+    const refusedCreate = await r.client.callTool({ name: 'create_timeline', arguments: { name: 'Montage v1' } });
+    assert.equal(refusedCreate.isError, true);
+    assert.match(text(refusedCreate), /confirm=true/);
+    const created = structured(await r.client.callTool({ name: 'create_timeline', arguments: { name: 'Montage v1', confirm: true } }));
+    assert.equal(created['became_current'], true);
+    assert.equal(created['settings_applied'], null);
+    assert.match(stub.lastCode(), /CreateEmptyTimeline\(name\)/);
+    assert.ok(!stub.lastCode().includes('SetSettings'), 'no settings override when none is given');
+
+    const createdWithSettings = structured(
+      await r.client.callTool({ name: 'create_timeline', arguments: { name: 'Montage v1', confirm: true, frame_rate: 23.976, width: 3840, height: 2160 } }),
+    );
+    assert.equal(createdWithSettings['settings_applied'], true);
+    assert.match(stub.lastCode(), /useCustomSettings = "1", timelineFrameRate = 23\.976, timelineResolutionWidth = "3840", timelineResolutionHeight = "2160"/);
+
+    const settings = structured(await r.client.callTool({ name: 'get_timeline_settings', arguments: {} }));
+    assert.equal((settings['project_settings'] as { timelineFrameRate: number }).timelineFrameRate, 25);
+    assert.match(stub.lastCode(), /GetSettings\(\) or \{\}/);
+
+    const before = structured(await r.client.callTool({ name: 'undo_hint', arguments: {} }));
+    assert.equal(before['has_backup'], true, 'backup_project above recorded one');
+    assert.equal((before['last_backup'] as { project: string }).project, 'Demo');
+  } finally {
+    await r.close();
+  }
+});
+
+test('undo_hint reports no backup when none was made this session', async () => {
+  const r = await rig();
+  try {
+    const res = structured(await r.client.callTool({ name: 'undo_hint', arguments: {} }));
+    assert.equal(res['has_backup'], false);
+    assert.equal(res['last_backup'], null);
+    assert.match(res['advice'] as string, /No backup_project call/);
   } finally {
     await r.close();
   }
