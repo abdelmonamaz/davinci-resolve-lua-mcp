@@ -131,6 +131,42 @@ const NEED_TIMELINE = `local tl = project:GetCurrentTimeline()
 if not tl then return { ok = false, error = "no current timeline: open one in Resolve or call set_current_timeline" } end
 `;
 
+/**
+ * Walks `segments` (a Lua list of bin names already in scope) from the root folder, leaving
+ * `folder` and `bin_path` set, or returning an early `{ ok = false, ... }` if a segment is
+ * missing. Requires `local mp = project:GetMediaPool()` set beforehand.
+ */
+const BIN_WALK = `local folder = mp and mp:GetRootFolder()
+if not folder then return { ok = false, error = "GetRootFolder returned nil" } end
+local bin_path = ""
+for s = 1, #segments do
+  local subs = folder:GetSubFolderList() or {}
+  local found, names = nil, {}
+  for i = 1, #subs do
+    local nm = subs[i]:GetName()
+    names[#names + 1] = nm
+    if nm == segments[s] and not found then found = subs[i] end
+  end
+  if not found then
+    return { ok = false, error = "bin not found: " .. bin_path .. "/" .. segments[s], resolved_path = (bin_path == "" and "/" or bin_path),
+      available_bins = names }
+  end
+  folder = found
+  bin_path = bin_path .. "/" .. segments[s]
+end
+`;
+
+/** `{ { unique_id = "x", start_frame = 10, end_frame = 59 }, ... }` for append_clips. */
+function luaClipSpecList(clips: readonly { uniqueId: string; startFrame?: number; endFrame?: number }[]): string {
+  const items = clips.map((c) => {
+    const parts = [`unique_id = ${luaString(c.uniqueId)}`];
+    if (c.startFrame !== undefined) parts.push(`start_frame = ${luaNumber(c.startFrame)}`);
+    if (c.endFrame !== undefined) parts.push(`end_frame = ${luaNumber(c.endFrame)}`);
+    return `{ ${parts.join(', ')} }`;
+  });
+  return `{ ${items.join(', ')} }`;
+}
+
 /** resolve_status: product, version, edition, page and project name; no project required. */
 export function statusSnippet(): string {
   return `local r = { ok = true, product = resolve:GetProductName(), version = resolve:GetVersionString(),
@@ -513,6 +549,115 @@ return r
 `;
 }
 
+/**
+ * create_bin: finds or creates a sub-bin under a bin path (MediaPool:AddSubFolder). Idempotent by
+ * name: an existing sub-bin with the same name under the same parent is returned, not duplicated
+ * (CLAUDE.md notes AddSubFolder itself allows duplicate names and makes the new one current).
+ */
+export function createBinSnippet(name: string, segments: readonly string[]): string {
+  return `${PRELUDE}local mp = project:GetMediaPool()
+local segments = ${luaStringList(segments)}
+${BIN_WALK}local prev_folder = mp:GetCurrentFolder()
+local name = ${luaString(name)}
+local existing, subs = nil, folder:GetSubFolderList() or {}
+for i = 1, #subs do
+  if subs[i]:GetName() == name then existing = subs[i]; break end
+end
+local bin, created
+if existing then
+  bin, created = existing, false
+else
+  bin = mp:AddSubFolder(folder, name)
+  created = bin ~= nil
+end
+if not bin then return { ok = false, error = "AddSubFolder returned nil for " .. name } end
+if prev_folder then mp:SetCurrentFolder(prev_folder) end
+return { ok = true, name = bin:GetName(), parent_bin_path = (bin_path == "" and "/" or bin_path),
+  bin_path = (bin_path == "" and "/" or bin_path) .. "/" .. bin:GetName(), unique_id = bin:GetUniqueId(), created = created }
+`;
+}
+
+/**
+ * import_media: MediaPool:ImportMedia into a bin path. Measured live (docs/api-inventory.md,
+ * Phase 4): this build returns nil for the .pyi's documented ImportClipInfo dict form
+ * ({ FilePath = path }) and only works with a plain list of path strings, so that is what this
+ * sends; ImportClipInfo (and its StartIndex/EndIndex for image sequences) is unusable here.
+ */
+export function importMediaSnippet(filePaths: readonly string[], segments: readonly string[]): string {
+  return `${PRELUDE}local mp = project:GetMediaPool()
+local segments = ${luaStringList(segments)}
+${BIN_WALK}local prev_folder = mp:GetCurrentFolder()
+mp:SetCurrentFolder(folder)
+local paths = ${luaStringList(filePaths)}
+local items = mp:ImportMedia(paths) or {}
+if prev_folder then mp:SetCurrentFolder(prev_folder) end
+local out = {}
+for i = 1, #items do
+  local p = items[i]:GetClipProperty() or {}
+  out[#out + 1] = { name = p["Clip Name"] or items[i]:GetName(), unique_id = items[i]:GetUniqueId(), file_path = p["File Path"],
+    type = p["Type"], fps = n(p["FPS"]), resolution = p["Resolution"] }
+end
+return { ok = true, bin_path = (bin_path == "" and "/" or bin_path), requested = #paths, imported_count = #out, imported = out }
+`;
+}
+
+/**
+ * append_clips: MediaPool:AppendToTimeline onto one existing video track of the current timeline,
+ * by MediaPoolItem unique_id (searched recursively, since a clip can be filed in any bin).
+ * Measured live (docs/api-inventory.md, Phase 4): startFrame/endFrame are honoured exactly
+ * (GetLeftOffset/GetRightOffset/GetDuration match the requested source range), but recordFrame
+ * gave inconsistent results across otherwise-identical calls, so it is never sent: every clip is
+ * appended after whatever is already on the target track, which is what "append" means here.
+ */
+export function appendClipsSnippet(clips: readonly { uniqueId: string; startFrame?: number; endFrame?: number }[], trackIndex: number): string {
+  return `${PRELUDE}${NEED_TIMELINE}local track_index = ${luaInt(trackIndex)}
+local track_count = tl:GetTrackCount("video") or 0
+if track_index > track_count then
+  return { ok = false, error = "video track " .. track_index .. " does not exist: the timeline has " .. track_count .. " video track(s)",
+    track_count = track_count }
+end
+local mp = project:GetMediaPool()
+local wanted = ${luaClipSpecList(clips)}
+local function find_item(folder, id)
+  local clips = folder:GetClipList() or {}
+  for i = 1, #clips do
+    if clips[i]:GetUniqueId() == id then return clips[i] end
+  end
+  local subs = folder:GetSubFolderList() or {}
+  for i = 1, #subs do
+    local found = find_item(subs[i], id)
+    if found then return found end
+  end
+  return nil
+end
+local clip_infos, missing = {}, {}
+for i = 1, #wanted do
+  local w = wanted[i]
+  local item = find_item(mp:GetRootFolder(), w.unique_id)
+  if not item then
+    missing[#missing + 1] = w.unique_id
+  else
+    local info = { mediaPoolItem = item, trackIndex = track_index }
+    if w.start_frame ~= nil then info.startFrame = w.start_frame end
+    if w.end_frame ~= nil then info.endFrame = w.end_frame end
+    clip_infos[#clip_infos + 1] = info
+  end
+end
+if #missing > 0 then
+  return { ok = false, error = "media pool item(s) not found by unique_id: " .. table.concat(missing, ", "), missing = missing }
+end
+local added = mp:AppendToTimeline(clip_infos) or {}
+if #added == 0 then
+  return { ok = false, error = "AppendToTimeline returned no items: check that every clip supports video and that start_frame/end_frame are within its source range" }
+end
+local out = {}
+for i = 1, #added do
+  out[#out + 1] = { name = added[i]:GetName(), start = added[i]:GetStart(), ["end"] = added[i]:GetEnd(), duration = added[i]:GetDuration() }
+end
+return { ok = true, timeline = tl:GetName(), track_index = track_index, requested = #clip_infos, appended = #out, items = out }
+`;
+}
+
 /** Every snippet with representative arguments, for the syntax-check test. */
 export function allSnippetSamples(): Record<string, string> {
   return {
@@ -539,5 +684,10 @@ export function allSnippetSamples(): Record<string, string> {
     timelineSettings: timelineSettingsSnippet(),
     captureFrame: captureFrameSnippet('/Users/x/out "dir"/still.png', undefined),
     captureFrameAtTimecode: captureFrameSnippet('/tmp/still.png', '01:00:00:12'),
+    createBinRoot: createBinSnippet('B-roll "v2"', []),
+    createBinNested: createBinSnippet('Sub', ['Bin "one"', 'sub]]bin']),
+    importMedia: importMediaSnippet(['/Users/x/clip "1".mp4', '/tmp/clip2.mp4'], []),
+    importMediaIntoBin: importMediaSnippet(['/tmp/clip.mp4'], ['B-roll']),
+    appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),
   };
 }

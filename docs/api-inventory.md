@@ -192,3 +192,25 @@ confirme ensuite le nouveau positionnement avant l'export du fichier `.png`. Auc
 image/timecode n'est faite côté serveur : l'appelant fournit directement une timecode dans le format
 de la timeline (obtenu par exemple via `get_timeline_items` ou `tl:GetStartTimecode()`/
 `GetCurrentTimecode()` en `run_lua`), ce qui évite d'avoir à gérer le drop-frame ici.
+
+## Phase 4 (import/append) : mesure du point 3 des « Mesures restantes »
+
+**Correction importante, mesurée en direct avec un fichier jamais importé auparavant** (`icon.png`
+du dépôt, puis le vrai fichier vidéo du projet ré-importé sous un chemin déjà connu) :
+`MediaPool:ImportMedia(clipInfos)` **renvoie `nil` (pas d'erreur, juste `nil`) avec la forme du
+`.pyi`** (`{ { FilePath = path } }`, le `ImportClipInfo` documenté), mais **renvoie bien une
+`list[MediaPoolItem]` de longueur 1 avec une liste de chemins bruts** (`{ path }`, l'ancienne
+convention de l'API Python/Lua) — confirmé aussi via `MediaStorage:AddItemListToMediaPool({ path })`
+qui fonctionne avec cette même forme. Le `.pyi` documente la forme dict comme la seule, mais elle ne
+fonctionne pas sur ce build : `import_media` doit envoyer une liste de chemins bruts, pas de dicts
+`ImportClipInfo` (qui ne sert donc à rien ici, y compris `StartIndex`/`EndIndex` pour les séquences
+d'images, non testés).
+
+`MediaPool:AppendToTimeline` avec `startFrame`/`endFrame` (forme `AppendClipInfo` du `.pyi`) est en
+revanche **mesuré fidèle** : `GetLeftOffset()`/`GetRightOffset()`/`GetDuration()` du `TimelineItem`
+renvoyé correspondent exactement à la plage source demandée. `trackIndex` seul (sans `recordFrame`)
+place le clip **à la suite du dernier élément de cette piste**, comme le nom « Append » le suggère ;
+`recordFrame` combiné à `trackIndex`/`mediaType` a donné des résultats incohérents selon les essais
+(échec silencieux une fois, succès une autre fois avec les mêmes valeurs) — **pas assez fiable pour
+un premier `append_clips`**, qui doit donc s'en tenir à `trackIndex` + `startFrame`/`endFrame` sans
+`recordFrame`, et vérifier que la piste cible existe déjà (sinon l'erreur doit le dire, pas planter).

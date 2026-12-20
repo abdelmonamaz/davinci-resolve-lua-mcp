@@ -1,4 +1,4 @@
-// The 21 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 24 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -87,7 +87,7 @@ function text(r: { content: unknown }): string {
   return first?.text ?? '';
 }
 
-test('tools/list: exactly the 21 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 24 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -109,7 +109,7 @@ test('tools/list: exactly the 21 tools, each with title, hints and openWorldHint
       assert.equal(byName[n]?.destructiveHint, false);
     }
     for (const n of ['run_lua', 'delete_markers']) assert.equal(byName[n]?.destructiveHint, true, `${n} destructive`);
-    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame']) {
+    for (const n of ['add_marker', 'set_current_timeline', 'open_project', 'render_current_timeline', 'stop_bridge', 'backup_project', 'duplicate_timeline', 'create_timeline', 'capture_frame', 'create_bin', 'import_media', 'append_clips']) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);
     }
@@ -467,6 +467,84 @@ test('capture_frame validates the parent directory, seeks when a timecode is giv
     const badTimecode = await r.client.callTool({ name: 'capture_frame', arguments: { output_path: path.join(r.dirs.root, 'still3.png'), timecode: '99:99:99:99' } });
     assert.equal(badTimecode.isError, true);
     assert.match(text(badTimecode), /outside the timeline/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('create_bin finds-or-creates and reports the resolved bin path', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: true, name: 'B-roll', parent_bin_path: '/', bin_path: '/B-roll', unique_id: 'bin1', created: true } },
+    { result: { ok: true, name: 'B-roll', parent_bin_path: '/', bin_path: '/B-roll', unique_id: 'bin1', created: false } },
+    { result: { ok: false, error: 'bin not found: /Nope', resolved_path: '/', available_bins: ['B-roll'] } },
+  );
+  const r = await rig(stub);
+  try {
+    const created = structured(await r.client.callTool({ name: 'create_bin', arguments: { name: 'B-roll' } }));
+    assert.equal(created['created'], true);
+    assert.match(stub.lastCode(), /AddSubFolder\(folder, name\)/);
+
+    const found = structured(await r.client.callTool({ name: 'create_bin', arguments: { name: 'B-roll' } }));
+    assert.equal(found['created'], false);
+
+    const missingParent = await r.client.callTool({ name: 'create_bin', arguments: { name: 'X', parent_bin_path: '/Nope' } });
+    assert.equal(missingParent.isError, true);
+    assert.match(text(missingParent), /bin not found/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('import_media validates paths before any Lua and sends plain path strings, not ImportClipInfo dicts', async () => {
+  const stub = new StubBridge().reply({
+    result: { ok: true, bin_path: '/', requested: 1, imported_count: 1, imported: [{ name: 'icon.png', unique_id: 'm1', file_path: '/x/icon.png', type: 'Still' }] },
+  });
+  const r = await rig(stub);
+  try {
+    const rel = await r.client.callTool({ name: 'import_media', arguments: { file_paths: ['icon.png'] } });
+    assert.equal(rel.isError, true);
+    assert.match(text(rel), /absolute/);
+    assert.equal(stub.calls.length, 0);
+
+    const file = path.join(r.dirs.root, 'icon.png');
+    await fsp.writeFile(file, 'x');
+    const missing = await r.client.callTool({ name: 'import_media', arguments: { file_paths: [file, path.join(r.dirs.root, 'nope.png')] } });
+    assert.equal(missing.isError, true);
+    assert.match(text(missing), /does not exist/);
+    assert.equal(stub.calls.length, 0);
+
+    const ok = structured(await r.client.callTool({ name: 'import_media', arguments: { file_paths: [file] } }));
+    assert.equal(ok['imported_count'], 1);
+    assert.match(stub.lastCode(), /ImportMedia\(paths\)/);
+    assert.ok(!stub.lastCode().includes('FilePath'), 'sends plain path strings, never an ImportClipInfo dict');
+  } finally {
+    await r.close();
+  }
+});
+
+test('append_clips finds clips by unique_id, never sends recordFrame, and surfaces a missing track or clip', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'video track 3 does not exist: the timeline has 1 video track(s)', track_count: 1 } },
+    { result: { ok: false, error: 'media pool item(s) not found by unique_id: nope', missing: ['nope'] } },
+    { result: { ok: true, timeline: 'TL', track_index: 1, requested: 2, appended: 2, items: [{ name: 'a', start: 90000, end: 90049, duration: 50 }, { name: 'b', start: 90050, end: 90074, duration: 25 }] } },
+  );
+  const r = await rig(stub);
+  try {
+    const badTrack = await r.client.callTool({ name: 'append_clips', arguments: { clips: [{ unique_id: 'c1' }], track_index: 3 } });
+    assert.equal(badTrack.isError, true);
+    assert.match(text(badTrack), /video track 3 does not exist/);
+
+    const badClip = await r.client.callTool({ name: 'append_clips', arguments: { clips: [{ unique_id: 'nope' }] } });
+    assert.equal(badClip.isError, true);
+    assert.match(text(badClip), /not found by unique_id/);
+
+    const ok = structured(
+      await r.client.callTool({ name: 'append_clips', arguments: { clips: [{ unique_id: 'c1', start_frame: 10, end_frame: 59 }, { unique_id: 'c2' }] } }),
+    );
+    assert.equal(ok['appended'], 2);
+    assert.match(stub.lastCode(), /unique_id = "c1", start_frame = 10, end_frame = 59/);
+    assert.match(stub.lastCode(), /unique_id = "c2" \}/);
+    assert.ok(!stub.lastCode().includes('recordFrame'), 'never sends recordFrame');
   } finally {
     await r.close();
   }

@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 21 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 24 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -12,11 +12,14 @@ import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
 import {
   addMarkerSnippet,
+  appendClipsSnippet,
   backupProjectSnippet,
   captureFrameSnippet,
+  createBinSnippet,
   createTimelineSnippet,
   deleteMarkersSnippet,
   duplicateTimelineSnippet,
+  importMediaSnippet,
   listClipsSnippet,
   listProjectsSnippet,
   listTimelinesSnippet,
@@ -59,6 +62,9 @@ export const TOOL_NAMES = [
   'get_timeline_settings',
   'undo_hint',
   'capture_frame',
+  'create_bin',
+  'import_media',
+  'append_clips',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -72,7 +78,9 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline and create_timeline also require confirm=true: they add a permanent, visible timeline to the open project. undo_hint reports the last backup this session and how to restore one by hand.`;
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, add_marker, append_clips, import_media, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline and create_timeline also require confirm=true: they add a permanent, visible timeline to the open project. undo_hint reports the last backup this session and how to restore one by hand.
+
+import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track.`;
 
 export type ToolResult = CallToolResult;
 
@@ -144,6 +152,14 @@ function chunkError(env: Envelope): string {
 
 function isRecord(x: unknown): x is Record<string, unknown> {
   return typeof x === 'object' && x !== null && !Array.isArray(x);
+}
+
+/** "/Footage/Day 1" -> ["Footage", "Day 1"]; "/" or "" -> []; an empty segment (e.g. "//") is an error. */
+function parseBinPath(binPath: string): string[] | { error: string } {
+  const trimmed = binPath.trim().replace(/^\/+/, '').replace(/\/+$/, '');
+  const segments = trimmed === '' ? [] : trimmed.split('/');
+  if (segments.some((s) => s === '')) return { error: `bin_path ${JSON.stringify(binPath)} has an empty segment; use "/" between bin names, e.g. "/Footage/Day 1"` };
+  return segments;
 }
 
 // ---- schemas ----------------------------------------------------------------------------------
@@ -416,9 +432,8 @@ export function createServer(deps: ServerDeps): McpServer {
     },
     async ({ bin_path, offset, limit }) =>
       guard('list_media_pool_clips', async () => {
-        const trimmed = bin_path.trim().replace(/^\/+/, '').replace(/\/+$/, '');
-        const segments = trimmed === '' ? [] : trimmed.split('/');
-        if (segments.some((s) => s === '')) return fail(`bin_path ${JSON.stringify(bin_path)} has an empty segment; use "/" between bin names, e.g. "/Footage/Day 1"`);
+        const segments = parseBinPath(bin_path);
+        if ('error' in segments) return fail(segments.error);
         const r = await runSnippet(listClipsSnippet(segments, offset, limit));
         if ('result' in r) return r.result;
         return ok({ ...r.data, clips: asList(r.data['clips']) });
@@ -797,6 +812,103 @@ export function createServer(deps: ServerDeps): McpServer {
         }
         const r = await runSnippet(captureFrameSnippet(file, timecode));
         return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 22. create_bin ----------------------------------------------------------------------------
+  server.registerTool(
+    'create_bin',
+    {
+      title: 'Create (or find) a Media Pool bin',
+      description:
+        'Finds or creates a sub-bin by name under a bin path (MediaPool:AddSubFolder). Idempotent: an existing sub-bin with the same name under the same parent is returned as-is, not duplicated, even though AddSubFolder itself would happily create a second one with the same name. Not destructive.',
+      inputSchema: z.object({
+        name: z.string().min(1).max(500).describe('Name for the new bin.'),
+        parent_bin_path: z.string().max(2000).default('/').describe('Parent bin path from the root, segments separated by "/", e.g. "/" or "/Footage". Bin names are matched exactly.'),
+      }),
+      outputSchema: z.looseObject({ name: z.string(), bin_path: z.string(), unique_id: z.string(), created: z.boolean() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ name, parent_bin_path }) =>
+      guard('create_bin', async () => {
+        const segments = parseBinPath(parent_bin_path);
+        if ('error' in segments) return fail(segments.error);
+        const r = await runSnippet(createBinSnippet(name, segments));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 23. import_media ----------------------------------------------------------------------------
+  server.registerTool(
+    'import_media',
+    {
+      title: 'Import media files',
+      description:
+        'Imports existing files into the Media Pool (MediaPool:ImportMedia) under a bin path (default the root bin), and returns the new clips with name, unique id, file path and type. A path Resolve could not import is simply missing from the result, with no per-path reason. Not destructive, but it adds clips to the project; it never deletes or replaces an existing clip.',
+      inputSchema: z.object({
+        file_paths: z.array(z.string().min(1).max(4000)).min(1).max(50).describe('Absolute file paths to import ("~" is expanded in each); image sequences and their frame-range options are not supported here.'),
+        bin_path: z.string().max(2000).default('/').describe('Bin path to import into, from the root, segments separated by "/". An unknown bin answers with the bins available at the last level that resolved; use create_bin first if it should not exist yet.'),
+      }),
+      outputSchema: z.looseObject({ bin_path: z.string(), requested: z.number(), imported_count: z.number(), imported: z.array(anyRecord) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ file_paths, bin_path }) =>
+      guard('import_media', async () => {
+        const segments = parseBinPath(bin_path);
+        if ('error' in segments) return fail(segments.error);
+        const resolved: string[] = [];
+        for (const raw of file_paths) {
+          const file = expandHome(raw.trim(), config.home, config.platform);
+          if (!path.isAbsolute(file)) return fail(`every file path must be absolute, got ${JSON.stringify(raw)}`);
+          try {
+            const st = await fsp.stat(file);
+            if (!st.isFile()) return fail(`${file} is not a file`);
+          } catch {
+            return fail(`${file} does not exist`);
+          }
+          resolved.push(file);
+        }
+        const r = await runSnippet(importMediaSnippet(resolved, segments));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, imported: asList(r.data['imported']) });
+      }),
+  );
+
+  // 24. append_clips ----------------------------------------------------------------------------
+  server.registerTool(
+    'append_clips',
+    {
+      title: 'Append clips to the timeline',
+      description:
+        'Appends one or more Media Pool clips (by unique_id, e.g. from import_media or list_media_pool_clips) to one existing video track of the current timeline, in order, each after whatever is already on that track (MediaPool:AppendToTimeline; it never positions a clip at a chosen record point). An optional per-clip start_frame/end_frame trims to a source range; omitting both uses the clip\'s full length. Adds permanent content to the current timeline; it does not create a track or a timeline.',
+      inputSchema: z.object({
+        clips: z
+          .array(
+            z.object({
+              unique_id: z.string().min(1).max(200).describe('MediaPoolItem unique_id.'),
+              start_frame: z.number().min(0).optional().describe('Source start frame (optional; omit for the clip\'s own start).'),
+              end_frame: z.number().min(0).optional().describe('Source end frame (optional; omit for the clip\'s own end).'),
+            }),
+          )
+          .min(1)
+          .max(100)
+          .describe('Clips to append, in order.'),
+        track_index: z.int().min(1).max(500).default(1).describe('1-based video track to append onto, e.g. 1 for V1; it must already exist.'),
+      }),
+      outputSchema: z.looseObject({ timeline: z.string(), track_index: z.number(), requested: z.number(), appended: z.number(), items: z.array(anyRecord) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ clips, track_index }) =>
+      guard('append_clips', async () => {
+        const specs = clips.map((c) => {
+          const spec: { uniqueId: string; startFrame?: number; endFrame?: number } = { uniqueId: c.unique_id };
+          if (c.start_frame !== undefined) spec.startFrame = c.start_frame;
+          if (c.end_frame !== undefined) spec.endFrame = c.end_frame;
+          return spec;
+        });
+        const r = await runSnippet(appendClipsSnippet(specs, track_index));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, items: asList(r.data['items']) });
       }),
   );
 

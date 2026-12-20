@@ -50,7 +50,7 @@ const TOOL_NAMES = [
   'list_media_pool_clips', 'get_timeline_items', 'add_marker', 'delete_markers',
   'set_current_timeline', 'open_project', 'render_current_timeline', 'get_render_status',
   'stop_bridge', 'scripting_api_docs', 'backup_project', 'duplicate_timeline', 'create_timeline',
-  'get_timeline_settings', 'undo_hint', 'capture_frame',
+  'get_timeline_settings', 'undo_hint', 'capture_frame', 'create_bin', 'import_media', 'append_clips',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -226,6 +226,8 @@ const st = {
   smokeId: undefined,
   duplicateId: undefined,
   createId: undefined,
+  binId: undefined,
+  importedClipId: undefined,
   prevTimelineId: undefined,
   prevTimelineName: undefined,
   prevPage: undefined,
@@ -237,6 +239,8 @@ function manualCleanup() {
   const parts = [`delete the timeline "${SMOKE_TIMELINE}"${st.smokeId ? ` (unique id ${st.smokeId})` : ''} from the Media Pool`];
   if (st.duplicateId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-dup" (unique id ${st.duplicateId})`);
   if (st.createId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-settings" (unique id ${st.createId})`);
+  if (st.importedClipId) parts.push(`delete the imported "icon.png" Media Pool clip (unique id ${st.importedClipId})`);
+  if (st.binId) parts.push(`delete the "RLB_smoke_bin" Media Pool bin (unique id ${st.binId})`);
   if (st.jobId) parts.push(`remove render job ${st.jobId} from the Deliver page render queue`);
   if (st.renderDir) parts.push(`delete ${st.renderDir}`);
   if (st.prevTimelineName) parts.push(`make ${JSON.stringify(st.prevTimelineName)} the current timeline again`);
@@ -244,7 +248,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 21 tools', async () => {
+  await check('tools/list has the 24 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -529,6 +533,51 @@ return tl:GetStartTimecode()`);
       line('SKIP', 'capture_frame', `no content on ${SMOKE_TIMELINE}`);
     }
 
+    const binCreated = await check('create_bin RLB_smoke_bin', async () => {
+      const r = await call('create_bin', { name: 'RLB_smoke_bin' });
+      expect(!r.isError, r.data.error ?? r.text);
+      expect(r.data.created === true, `expected a new bin, created ${r.data.created}`);
+      st.binId = r.data.unique_id;
+      return `${r.data.bin_path} (unique id ${r.data.unique_id})`;
+    });
+    if (binCreated) {
+      await check('create_bin is idempotent (same name, same parent)', async () => {
+        const r = await call('create_bin', { name: 'RLB_smoke_bin' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.created === false && r.data.unique_id === st.binId, `created ${r.data.created}, unique_id ${r.data.unique_id}`);
+        return `found existing, unique id ${r.data.unique_id}`;
+      });
+    }
+
+    if (binCreated) {
+      await check('import_media imports icon.png into RLB_smoke_bin', async () => {
+        const r = await call('import_media', { file_paths: [join(root, 'icon.png')], bin_path: '/RLB_smoke_bin' });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.imported_count === 1, `imported_count ${r.data.imported_count}`);
+        const item = asList(r.data.imported)[0];
+        expect(item && typeof item.unique_id === 'string', `no imported item: ${JSON.stringify(r.data.imported)}`);
+        st.importedClipId = item.unique_id;
+        return `${JSON.stringify(item.name)} (unique id ${item.unique_id}, type ${item.type})`;
+      });
+    }
+
+    if (hasContent && st.importedClipId) {
+      await check('append_clips appends the imported clip to bridge-smoke V1', async () => {
+        const r = await call('append_clips', { clips: [{ unique_id: st.importedClipId }], track_index: 1 });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.appended === 1, `appended ${r.data.appended}`);
+        const item = asList(r.data.items)[0];
+        return `${r.data.appended} item(s), ${JSON.stringify(item?.name)} ${item?.start}..${item?.end}`;
+      });
+      await check('append_clips refuses an out-of-range video track', async () => {
+        const r = await call('append_clips', { clips: [{ unique_id: st.importedClipId }], track_index: 99 });
+        expect(r.isError === true, `not refused: ${JSON.stringify(r.data)}`);
+        expect(/does not exist/.test(String(r.data.error)), `error text ${JSON.stringify(r.data.error)}`);
+      });
+    } else if (binCreated) {
+      line('SKIP', 'append_clips', `no content on ${SMOKE_TIMELINE}`);
+    }
+
     let markersAdded = 0;
     const addMarker = (frame, name) => call('add_marker', { frame, color: 'Blue', name, note: SMOKE_TIMELINE, duration: 1 });
     if (hasContent) {
@@ -708,6 +757,24 @@ ${st.createId ? `local created2 = find_tl(${luaStr(st.createId)})
 if created2 then r.created_deleted = project:GetMediaPool():DeleteTimelines({ created2 }) else r.created_deleted = "absent" end` : ''}
 local smoke = find_tl(id)
 if smoke then r.deleted_timeline = project:GetMediaPool():DeleteTimelines({ smoke }) else r.deleted_timeline = "absent" end
+${st.importedClipId ? `local function find_clip(folder, clip_id)
+  local clips = folder:GetClipList() or {}
+  for i = 1, #clips do
+    if clips[i]:GetUniqueId() == clip_id then return clips[i] end
+  end
+  local subs = folder:GetSubFolderList() or {}
+  for i = 1, #subs do
+    local found = find_clip(subs[i], clip_id)
+    if found then return found end
+  end
+  return nil
+end
+local clip = find_clip(project:GetMediaPool():GetRootFolder(), ${luaStr(st.importedClipId)})
+if clip then r.clip_deleted = project:GetMediaPool():DeleteClips({ clip }) else r.clip_deleted = "absent" end` : ''}
+${st.binId ? `local bin_subs = project:GetMediaPool():GetRootFolder():GetSubFolderList() or {}
+local bin
+for i = 1, #bin_subs do if bin_subs[i]:GetUniqueId() == ${luaStr(st.binId)} then bin = bin_subs[i] end end
+if bin then r.bin_deleted = project:GetMediaPool():DeleteFolders({ bin }) else r.bin_deleted = "absent" end` : ''}
 ${st.prevPage ? `if resolve:GetCurrentPage() ~= ${luaStr(st.prevPage)} then r.page_restored = resolve:OpenPage(${luaStr(st.prevPage)}) end` : ''}
 r.page = resolve:GetCurrentPage()
 r.timeline_count = project:GetTimelineCount()
@@ -720,11 +787,13 @@ return r`);
     expect(r.smoke_present === false, `${SMOKE_TIMELINE} is still present. ${manualCleanup()}`);
     if (st.duplicateId) expect(r.duplicate_deleted === true || r.duplicate_deleted === 'absent', `duplicate DeleteTimelines returned ${JSON.stringify(r.duplicate_deleted)}. ${manualCleanup()}`);
     if (st.createId) expect(r.created_deleted === true || r.created_deleted === 'absent', `create_timeline DeleteTimelines returned ${JSON.stringify(r.created_deleted)}. ${manualCleanup()}`);
+    if (st.importedClipId) expect(r.clip_deleted === true || r.clip_deleted === 'absent', `imported clip DeleteClips returned ${JSON.stringify(r.clip_deleted)}. ${manualCleanup()}`);
+    if (st.binId) expect(r.bin_deleted === true || r.bin_deleted === 'absent', `RLB_smoke_bin DeleteFolders returned ${JSON.stringify(r.bin_deleted)}. ${manualCleanup()}`);
     if (st.jobId) expect(r.job_deleted === true, `DeleteRenderJob returned ${JSON.stringify(r.job_deleted)}; remove job ${st.jobId} from the render queue by hand`);
     if (st.prevTimelineId) expect(r.restored_timeline === true, `restoring the previous timeline: ${JSON.stringify(r.restored_timeline)}`);
     if (st.prevPage) expect(r.page === st.prevPage, `page is ${r.page}, expected ${st.prevPage}`);
     if (st.renderDir) rmSync(st.renderDir, { recursive: true, force: true });
-    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
+    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
   });
 }
 
