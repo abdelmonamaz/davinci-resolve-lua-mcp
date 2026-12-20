@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decodeHex, extractChannelBody, extractNoteHex, parseEnvelopeField, parseSessionField } from '../src/channel.js';
 import { hex, renderOtio } from './helpers/fakeBridge.js';
 
-const ENVELOPE = { v: 1, id: 'abc', session: 's1', op: 'run', ok: true, ms: 3, prints: [], result: { a: 1 }, bridge: 'resolve_mcp_bridge v0.3.0' };
+const ENVELOPE = { v: 1, id: 'abc', session: 's1', op: 'run', ok: true, ms: 3, prints: [], result: { a: 1 }, bridge: 'resolve_mcp_bridge v0.4.0' };
 const SESSION = { v: 1, session: 's1', pid: 12, started: 1, state: 'running', bridge: 'b', state_dir: '/x', state_dir_source: 'stamp' };
 
 test('extractNoteHex finds the RLBSIG marker among others and ignores a child track with the same name', () => {

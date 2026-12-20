@@ -21,7 +21,8 @@ if not DIR or #DIR == 0 then DIR = os.tmpname() .. ".d" end
 local STATE = DIR .. "/state"
 local mk = os.execute("mkdir -p '" .. STATE .. "'")   -- true (5.2 style) or 0 (5.1 style)
 assert(mk == true or mk == 0, "cannot create " .. STATE)
-local RQ = STATE .. "/next.lua"
+local RQ = STATE .. "/next.otio"
+local REQUEST_MARKER = "RLBREQ"
 local PREFIX = "Global.ResolveLuaBridge."
 
 ---------------------------------------------------------------------------
@@ -70,7 +71,28 @@ local function lit(v)
   return tostring(v)
 end
 
--- Writes <state>/next.lua the way the server does (tmp + rename). Defaults: v = 1, ts = now.
+local function hex_enc(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+
+-- Writes <state>/next.otio the way the server does (requestOtio.ts's buildRequestOtio): a minimal
+-- OTIO doc with one RLBREQ marker whose Note is hex(text), tmp + rename. write_request builds the
+-- Lua chunk text first; the malformed-Lua error-path tests call write_request_text directly.
+local function write_request_text(text)
+  local doc = {
+    OTIO_SCHEMA = "Timeline.1",
+    tracks = {
+      OTIO_SCHEMA = "Stack.1",
+      markers = { {
+        OTIO_SCHEMA = "Marker.2", name = REQUEST_MARKER,
+        metadata = { Resolve_OTIO = { Keywords = {}, Note = hex_enc(text) } },
+      } },
+      children = {},
+    },
+  }
+  write_file(RQ .. ".tmp", dkjson.encode(doc))
+  assert(os.rename(RQ .. ".tmp", RQ))
+end
+
+-- Defaults: v = 1, ts = now.
 local function write_request(t)
   local r = { v = 1, ts = os.time() }
   for k, v in pairs(t) do r[k] = v end
@@ -80,8 +102,7 @@ local function write_request(t)
   end
   if r.code then lines[#lines + 1] = "  code = [==[" .. r.code .. "]==]," end
   lines[#lines + 1] = "}"
-  write_file(RQ .. ".tmp", table.concat(lines, "\n") .. "\n")
-  assert(os.rename(RQ .. ".tmp", RQ))
+  write_request_text(table.concat(lines, "\n") .. "\n")
 end
 
 ---------------------------------------------------------------------------
@@ -153,13 +174,19 @@ local fusion_stub = obj("Fusion", {
 
 -- The channel: one dedicated timeline per project, one marker, exported to a real file on disk
 -- each time, exactly like production. CH.fail_exports/CH.throw_add_marker inject failures the way
--- a busy Resolve or a thrown Lua error would, for the retry tests.
-local CH = { exports = 0, fail_exports = 0, throw_add_marker = 0 }
+-- a busy Resolve or a thrown Lua error would, for the retry tests; CH.fail_imports does the same
+-- for ImportTimelineFromFile (the request reader, since loadfile is nil in the Scripts-menu host).
+local CH = { exports = 0, fail_exports = 0, throw_add_marker = 0, imports = 0, fail_imports = 0 }
 
-local function timeline_stub(name)
-  local markers = {}
+local function timeline_stub(name, initial_markers)
+  local markers = initial_markers or {}
   return obj("Timeline", {
     GetName = function() return name end,
+    GetMarkers = function()
+      local out = {}
+      for frame, m in pairs(markers) do out[frame] = { name = m.name, note = m.note, color = m.color, duration = m.duration } end
+      return out
+    end,
     DeleteMarkerAtFrame = function(_, frame) markers[frame] = nil; return true end,
     AddMarker = function(_, frame, color, mname, note, duration)
       if CH.throw_add_marker > 0 then CH.throw_add_marker = CH.throw_add_marker - 1; error("AddMarker exploded") end
@@ -190,6 +217,23 @@ local function timeline_stub(name)
   })
 end
 
+-- Reads a request OTIO (written by write_request_text, or by the server's requestOtio.ts) and
+-- returns a frame-keyed markers table, the shape GetMarkers() returns; nil mirrors a failed import.
+local function import_markers_from_otio(path)
+  local content = read_file(path)
+  if not content then return nil end
+  local ok, doc = pcall(dkjson.decode, content)
+  if not ok or type(doc) ~= "table" then return nil end
+  local list_ = doc.tracks and doc.tracks.markers
+  if type(list_) ~= "table" then return nil end
+  local out = {}
+  for _, m in ipairs(list_) do
+    local note = m.metadata and m.metadata.Resolve_OTIO and m.metadata.Resolve_OTIO.Note
+    out[0] = { name = m.name, note = note }
+  end
+  return out
+end
+
 local PROJ = { timelines = {}, current = nil }
 local mp_stub = obj("MediaPool", {
   CreateEmptyTimeline = function(_, name)
@@ -197,6 +241,25 @@ local mp_stub = obj("MediaPool", {
     PROJ.timelines[#PROJ.timelines + 1] = tl
     PROJ.current = tl
     return tl
+  end,
+  ImportTimelineFromFile = function(_, path, opts)
+    CH.imports = CH.imports + 1
+    if CH.fail_imports > 0 then CH.fail_imports = CH.fail_imports - 1; return nil end
+    local markers = import_markers_from_otio(path)
+    if markers == nil then return nil end
+    local tl = timeline_stub((opts and opts.timelineName) or "imported", markers)
+    PROJ.timelines[#PROJ.timelines + 1] = tl
+    PROJ.current = tl
+    return tl
+  end,
+  DeleteTimelines = function(_, list_)
+    for _, tl in ipairs(list_) do
+      for i, t in ipairs(PROJ.timelines) do
+        if t == tl then table.remove(PROJ.timelines, i); break end
+      end
+      if PROJ.current == tl then PROJ.current = nil end
+    end
+    return true
   end,
 })
 local project_stub = obj("Project", {
@@ -407,25 +470,39 @@ eq("max_kb nan", M.request_max_kb({ max_kb = 0 / 0 }), 1)
 eq("max_kb 16", M.request_max_kb({ max_kb = 16 }), 16)
 
 ---------------------------------------------------------------------------
--- 10. load_request
+-- 10. load_request: reads next.otio by importing it (loadfile is nil in the Scripts-menu host,
+-- measured on Resolve 21.2.2 Windows free), then load()s the text its marker carries, same as
+-- loadfile did before. CH.imports/fail_imports and PROJ exercise the import+cleanup+restore dance.
 ---------------------------------------------------------------------------
 group("load_request")
+local lr_st = { project = project_stub, media_pool = mp_stub }
+local before_tl, before_count = PROJ.current, #PROJ.timelines
 write_request({ id = "r1", op = "ping", session = "*" })
-local q, qerr = M.load_request(RQ)
+local q, qerr = M.load_request(lr_st, RQ)
 check("valid", type(q) == "table" and q.id == "r1", qerr)
-write_file(RQ, "return { id = ")
-q, qerr = M.load_request(RQ)
-check("syntax error", q == nil and qerr:match("^loadfile:") ~= nil, qerr)
-write_file(RQ, "error('boom')")
-q, qerr = M.load_request(RQ)
+check("current timeline restored", PROJ.current == before_tl)
+check("imported timeline cleaned up", #PROJ.timelines == before_count)
+write_request_text("return { id = ")
+q, qerr = M.load_request(lr_st, RQ)
+check("syntax error", q == nil and qerr:match("^load:") ~= nil, qerr)
+write_request_text("error('boom')")
+q, qerr = M.load_request(lr_st, RQ)
 check("runtime error", q == nil and qerr:match("^request chunk error:") ~= nil, qerr)
-write_file(RQ, "return 42")
-q, qerr = M.load_request(RQ)
+write_request_text("return 42")
+q, qerr = M.load_request(lr_st, RQ)
 check("returns number", q == nil and qerr:match("not return a table") ~= nil, qerr)
-q, qerr = M.load_request(STATE .. "/nope.lua")
+q, qerr = M.load_request(lr_st, STATE .. "/nope.otio")
 check("nonexistent", q == nil and qerr ~= nil)
-write_file(RQ, "leak = 1; return { id = 'x', o = os }")
-q, qerr = M.load_request(RQ)
+q, qerr = M.load_request({ project = nil, media_pool = nil }, RQ)
+check("no project/media pool", q == nil and qerr:match("no project or media pool") ~= nil, qerr)
+CH.fail_imports = 1
+write_request({ id = "r2", op = "ping", session = "*" })
+q, qerr = M.load_request(lr_st, RQ)
+check("import failure reported", q == nil and qerr:match("^import:") ~= nil, qerr)
+q, qerr = M.load_request(lr_st, RQ) -- the file is unchanged; the next attempt succeeds
+check("retried import succeeds", type(q) == "table" and q.id == "r2", qerr)
+write_request_text("leak = 1; return { id = 'x', o = os }")
+q, qerr = M.load_request(lr_st, RQ)
 check("empty env: no global leak", rawget(_G, "leak") == nil)
 check("empty env: no os", q ~= nil and q.o == nil, qerr)
 remove_file(RQ)
@@ -770,23 +847,22 @@ M.run_loop(st, 5, 0)
 rid, resp = last_resp()
 check("wildcard run rejected", rid == "wild" and resp.ok == false and tostring(resp.error):match("^run needs") ~= nil, resp.error)
 eq("wildcard run: error saved", CH.exports, 1)
-write_file(RQ, "return { id = 'bad id', v = 1, session = '*', op = 'ping', ts = " .. os.time() .. " }")
+write_request_text("return { id = 'bad id', v = 1, session = '*', op = 'ping', ts = " .. os.time() .. " }")
 CH.exports = 0
 B.clock = 100
 M.run_loop(st, 5, 0)
 eq("invalid id: no response", CH.exports, 0)
+-- Malformed: the OTIO/JSON itself is unreadable, not just the Lua chunk inside it (loadfile is nil
+-- in the Scripts-menu host; ImportTimelineFromFile is the read, and CH.imports counts attempts).
 write_file(RQ, "return {")
-local real_loadfile = rawget(_G, "loadfile")
-local parses = 0
-rawset(_G, "loadfile", function(...) parses = parses + 1; return real_loadfile(...) end)
+CH.imports = 0
 B.clock = 200
 eq("malformed: loop continues", M.run_loop(st, 10, 0), "ticks")
 eq("malformed: no save", CH.exports, 0)
-eq("malformed: parsed once within the backoff", parses, 1)
+eq("malformed: parsed once within the backoff", CH.imports, 1)
 B.clock = 201.5
 M.run_loop(st, 10, 0)
-eq("malformed: parsed again after 1 s", parses, 2)
-rawset(_G, "loadfile", real_loadfile)
+eq("malformed: parsed again after 1 s", CH.imports, 2)
 write_request({ id = "after-bad", op = "ping", session = "*" })
 B.clock = 203
 M.run_loop(st, 5, 0)
@@ -796,13 +872,15 @@ remove_file(RQ)
 eq("deleted file: ticks", M.run_loop(st, 3, 0), "ticks")
 st = fresh_start()
 write_request({ id = "van1", op = "ping", session = "*" })
-local lf_real = rawget(_G, "loadfile")
-rawset(_G, "loadfile", function(path, ...) remove_file(path); return lf_real(path, ...) end)
+-- Simulates the server deleting next.otio between our file_exists check and the import actually
+-- reading it: the file is gone by the time load_request's caller re-checks, so no backoff is set.
+local import_real = mp_stub.ImportTimelineFromFile
+mp_stub.ImportTimelineFromFile = function(self, path, opts) remove_file(path); return import_real(self, path, opts) end
 B.clock = 300
 eq("vanish race: loop continues", M.run_loop(st, 3, 0), "ticks")
 eq("vanish race: no backoff", st.bad_until, 0)
 eq("vanish race: no save", CH.exports, 0)
-rawset(_G, "loadfile", lf_real)
+mp_stub.ImportTimelineFromFile = import_real
 write_request({ id = "van2", op = "ping", session = "*" })
 M.run_loop(st, 3, 0)
 rid = last_resp()

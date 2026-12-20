@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "davinci-resolve-lua-mcp",
   "display_name": "DaVinci Resolve Lua MCP",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Control the free edition of DaVinci Resolve 21.1 from Claude through a Lua script that runs inside Resolve. macOS and Windows, no Studio licence, no network.",
   "long_description": "DaVinci Resolve 21.1 removed Python and external scripting from the free edition. This extension talks to Resolve through the one door left: a Lua script launched from Workspace > Scripts inside Resolve, which holds the live `resolve` object and executes Lua on behalf of the server. The server writes request files; the script answers through a dedicated, always-empty timeline, exported to a JSON file the server reads, since Fusion's own preference-saving call was found to be broken on Resolve 21.2 (no network is involved either way). On first run the server copies its two Lua scripts into Resolve's user Utility scripts folder. Then, in Resolve, open a project and run Workspace > Scripts > resolve_mcp_bridge. Windows paths follow Blackmagic's documented layout (%APPDATA%\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\...); macOS is the reference platform. Every path can be overridden in the settings.",
   "author": {

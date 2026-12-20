@@ -1,17 +1,20 @@
--- resolve_mcp_bridge v0.3.0
+-- resolve_mcp_bridge v0.4.0
 -- RLB_STATE_DIR=@@RLB_STATE_DIR@@
 -- The in-Resolve half of davinci-resolve-lua-mcp (protocol v1): launched from Workspace > Scripts,
--- polls <state_dir>/next.lua, runs the chunk a request carries, answers through a dedicated,
--- always-empty timeline (one marker, Note = hex JSON) exported to <state_dir>/rlb_channel.otio.
+-- imports <state_dir>/next.otio to read the request it carries, runs the chunk, answers through a
+-- dedicated, always-empty timeline (one marker, Note = hex JSON) exported to
+-- <state_dir>/rlb_channel.otio.
 -- Measured on Resolve 21.2.2 Windows free: fusion:SavePrefs (the 0.2.0 prefs channel) is nil on
--- every alias, an unfixed upstream regression; Export of other-NLE formats reports success without
--- writing a file; EXPORT_OTIO genuinely writes and round-trips Note byte for byte to 192 KB. Never
--- exits the process, never deletes a file, no dependencies. "RLB_BRIDGE_TESTING" (tests/lua) returns
--- its internals instead of looping.
+-- every alias, an unfixed upstream regression, fixed in 0.3.0 by the channel above; loadfile (and
+-- dofile, io, require, package, debug) is also nil in the Scripts-menu host, so 0.4.0 reads the
+-- request by importing next.otio as a timeline (MediaPool:ImportTimelineFromFile, which Resolve
+-- makes current; restored) and reading its marker back, instead of loadfile; load/loadstring still
+-- work and run the text exactly as before. Never exits the process, never deletes a file, no
+-- dependencies. "RLB_BRIDGE_TESTING" (tests/lua) returns its internals instead of looping.
 
 local MODE = ...
 
-local VERSION = "0.3.0"
+local VERSION = "0.4.0"
 local BRIDGE = "resolve_mcp_bridge v" .. VERSION
 local STATE_DIR_STAMP = [==[@@RLB_STATE_DIR@@]==] -- stamped at copy time; long bracket: quotes are safe
 local PREFIX = "Global.ResolveLuaBridge."
@@ -19,6 +22,9 @@ local OWNER_KEY = "RLBOwner"            -- in-memory SetPrefs/GetPrefs guard, se
 local CHANNEL_TIMELINE = "RLB_channel"  -- dedicated, always-empty timeline; never shown to the user as work
 local CHANNEL_FRAME, CHANNEL_COLOR, CHANNEL_MARKER = 0, "Blue", "RLBSIG"
 local CHANNEL_FILE = "rlb_channel.otio"
+local REQUEST_FILE = "next.otio"
+local REQUEST_MARKER = "RLBREQ"
+local REQUEST_IMPORT_NAME = "RLB_req_import" -- the imported timeline's name; deleted right after reading it
 local TICK = 0.05                              -- seconds between bmd.fileexists polls
 local STALE_S = 120                            -- requests older than this get an error response
 local MAX_KB_DEFAULT, MAX_KB_CEILING = 64, 192 -- response JSON cap (before hex), per request
@@ -66,6 +72,7 @@ end
 local HEX = {}
 for i = 0, 255 do HEX[string.char(i)] = string.format("%02x", i) end
 local function hex(s) return (s:gsub(".", HEX)) end
+local function unhex(s) return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
 
 local function json_string(s)
   local out = s:gsub('[%c"\\]', function(c)
@@ -291,11 +298,27 @@ local function resolve_state_dir(stamp, getenv, mappath)
 end
 
 -- Requests --------------------------------------------------------------------------------------
--- loadfile + call under pcall in an empty environment: a request is `return { ... }`, needs no
--- globals, so a tampered file cannot reach _G.
-local function load_request(path)
-  local okl, chunk, lerr = pcall(loadfile, path); if not okl then return nil, "loadfile threw: " .. tos(chunk) end
-  if type(chunk) ~= "function" then return nil, "loadfile: " .. tos(lerr) end
+-- loadfile is nil in the Scripts-menu host (measured on Resolve 21.2.2 Windows free, alongside
+-- SavePrefs): the request is read by importing it as a timeline instead, the same mirror operation
+-- Export is for the response channel. Import makes the result current, so the caller's current
+-- timeline is restored around it; the imported timeline is deleted once its marker is read. The
+-- extracted text still runs the same way: load + call under pcall in an empty environment, a
+-- request is `return { ... }` and needs no globals, so a tampered file cannot reach _G.
+local function load_request(st, path)
+  if st.project == nil or st.media_pool == nil then return nil, "no project or media pool" end
+  local okprev, prev = pcall(function() return st.project:GetCurrentTimeline() end)
+  local okimp, tl = pcall(function()
+    return st.media_pool:ImportTimelineFromFile(path, { timelineName = REQUEST_IMPORT_NAME, importSourceClips = false, setProjectSettings = false })
+  end)
+  if okprev and prev ~= nil then pcall(function() return st.project:SetCurrentTimeline(prev) end) end
+  if not okimp or tl == nil then return nil, "import: " .. tos(tl) end
+  local okgm, markers = pcall(function() return tl:GetMarkers() end)
+  local note = okgm and type(markers) == "table" and markers[0] and markers[0].note or nil
+  pcall(function() return st.media_pool:DeleteTimelines({ tl }) end)
+  if type(note) ~= "string" then return nil, "no request marker" end
+  local okh, text = pcall(unhex, note); if not okh then return nil, "unhex: " .. tos(text) end
+  local okl, chunk, lerr = pcall(load, text); if not okl then return nil, "load threw: " .. tos(chunk) end
+  if type(chunk) ~= "function" then return nil, "load: " .. tos(lerr) end
   if type(setfenv) == "function" then pcall(setfenv, chunk, {}) end
   local okc, req = pcall(chunk); if not okc then return nil, "request chunk error: " .. tos(req) end
   if type(req) ~= "table" then return nil, "request did not return a table (" .. type(req) .. ")" end
@@ -384,25 +407,27 @@ local function session_text(st, state, extra)
 end
 
 -- Finds "RLB_channel" among the project's timelines, or creates it (which makes it current, so
--- the previously-current timeline is restored at once). Fixed forever: one marker, no clips.
+-- the previously-current timeline is restored at once). Fixed forever: one marker, no clips. Also
+-- returns project and media_pool, kept on st and reused by load_request to read the request file.
 local function acquire_channel(resolve)
   local okpm, pm = pcall(function() return resolve:GetProjectManager() end)
-  if not okpm or pm == nil then return nil, "no project manager" end
+  if not okpm or pm == nil then return nil, nil, nil, "no project manager" end
   local okp, project = pcall(function() return pm:GetCurrentProject() end)
-  if not okp or project == nil then return nil, "no current project" end
+  if not okp or project == nil then return nil, nil, nil, "no current project" end
+  local okmp, mp = pcall(function() return project:GetMediaPool() end)
+  if not okmp or mp == nil then return nil, nil, nil, "no media pool" end
   local okn, count = pcall(function() return project:GetTimelineCount() end)
   if okn and type(count) == "number" then
     for i = 1, count do
       local okt, tl = pcall(function() return project:GetTimelineByIndex(i) end)
-      if okt and tl ~= nil and call_string(tl, "GetName") == CHANNEL_TIMELINE then return tl end
+      if okt and tl ~= nil and call_string(tl, "GetName") == CHANNEL_TIMELINE then return tl, project, mp end
     end
   end
-  local okmp, mp = pcall(function() return project:GetMediaPool() end); if not okmp or mp == nil then return nil, "no media pool" end
   local okprev, prev = pcall(function() return project:GetCurrentTimeline() end)
   local okc, created = pcall(function() return mp:CreateEmptyTimeline(CHANNEL_TIMELINE) end)
-  if not okc or created == nil then return nil, "cannot create channel timeline: " .. tos(created) end
+  if not okc or created == nil then return nil, nil, nil, "cannot create channel timeline: " .. tos(created) end
   if okprev and prev ~= nil then pcall(function() return project:SetCurrentTimeline(prev) end) end
-  return created
+  return created, project, mp
 end
 
 local function channel_text(st)
@@ -518,9 +543,9 @@ local function start(opts)
   else
     st.state_dir, st.state_dir_source = resolve_state_dir(STATE_DIR_STAMP, getenv, mappath)
   end
-  st.channel_tl = opts.channel_tl
+  st.channel_tl, st.project, st.media_pool = opts.channel_tl, opts.project, opts.media_pool
   if st.channel_tl == nil and st.resolve ~= nil then
-    st.channel_tl, st.channel_err = acquire_channel(st.resolve)
+    st.channel_tl, st.project, st.media_pool, st.channel_err = acquire_channel(st.resolve)
   end
   -- A fatal condition here cannot be reported: the channel needs both resolve and state_dir, so
   -- whichever is missing also blocks reporting the failure; resolve_status sees "never_started".
@@ -530,9 +555,9 @@ local function start(opts)
     or nil
   if fatal then return nil, fatal end
   st.channel_path = st.state_dir .. "/" .. CHANNEL_FILE
-  st.req_path = st.state_dir .. "/next.lua"
+  st.req_path = st.state_dir .. "/" .. REQUEST_FILE
   if file_exists(st.req_path) then
-    local req = load_request(st.req_path)
+    local req = load_request(st, st.req_path)
     if type(req) == "table" and valid_id(req.id) then st.last_id = req.id
     else st.bad_until = now() + BAD_FILE_BACKOFF_S end
   end
@@ -557,7 +582,7 @@ local function run_loop(st, max_ticks, tick) -- polls until stop, takeover or an
       if not st.session_saved then st.session_retry_at = now() + 1 end
     end
     if file_exists(st.req_path) and now() >= st.bad_until then
-      local req, lerr = load_request(st.req_path)
+      local req, lerr = load_request(st, st.req_path)
       if req == nil or not valid_id(req.id) then
         if file_exists(st.req_path) then -- still there: unreadable, not just deleted by the server
           st.bad_until = now() + BAD_FILE_BACKOFF_S
@@ -580,9 +605,10 @@ end
 local M = {
   VERSION = VERSION, BRIDGE = BRIDGE, PREFIX = PREFIX, STATE_DIR_STAMP = STATE_DIR_STAMP, TICK = TICK, OWNER_KEY = OWNER_KEY,
   CHANNEL_TIMELINE = CHANNEL_TIMELINE, CHANNEL_FRAME = CHANNEL_FRAME, CHANNEL_COLOR = CHANNEL_COLOR, CHANNEL_MARKER = CHANNEL_MARKER,
-  CHANNEL_FILE = CHANNEL_FILE, STALE_S = STALE_S, MAX_KB_DEFAULT = MAX_KB_DEFAULT, MAX_KB_CEILING = MAX_KB_CEILING,
+  CHANNEL_FILE = CHANNEL_FILE, REQUEST_FILE = REQUEST_FILE, REQUEST_MARKER = REQUEST_MARKER, REQUEST_IMPORT_NAME = REQUEST_IMPORT_NAME,
+  STALE_S = STALE_S, MAX_KB_DEFAULT = MAX_KB_DEFAULT, MAX_KB_CEILING = MAX_KB_CEILING,
   PRINT_MAX_LINES = PRINT_MAX_LINES, PRINT_MAX_BYTES = PRINT_MAX_BYTES, PRINT_LINE_MAX = PRINT_LINE_MAX, ERROR_MAX = ERROR_MAX,
-  DEPTH_MAX = DEPTH_MAX, SAVE_RETRIES = SAVE_RETRIES, BAD_FILE_BACKOFF_S = BAD_FILE_BACKOFF_S, hex = hex, json = json,
+  DEPTH_MAX = DEPTH_MAX, SAVE_RETRIES = SAVE_RETRIES, BAD_FILE_BACKOFF_S = BAD_FILE_BACKOFF_S, hex = hex, unhex = unhex, json = json,
   array_shape = array_shape, envelope_json = envelope_json, fit_response = fit_response, new_capture = new_capture,
   acquire_resolve = acquire_resolve, acquire_fusion = acquire_fusion, resolve_state_dir = resolve_state_dir,
   load_request = load_request, valid_id = valid_id, validate_request = validate_request, request_max_kb = request_max_kb,

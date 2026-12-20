@@ -9,17 +9,25 @@ controls the free edition of DaVinci Resolve 21.1 on macOS and, since 0.2.0, on 
 has no Python and no external scripting, and Blackmagic's own MCP server is Studio-only. The one
 door left is a Lua script launched from `Workspace > Scripts` inside Resolve: it receives the live
 `resolve` object and runs as a long-lived in-app bridge that executes Lua for the server. Requests
-are a file the bridge reads with `loadfile`; responses go back through a dedicated, always-empty
-timeline (`RLB_channel`) that the bridge exports to an OTIO JSON file (`<state_dir>/rlb_channel.otio`),
-the envelope hex-encoded into one marker's `Note` field, which the server reads from disk. The
-server is TypeScript on the v2 SDK (`@modelcontextprotocol/server`), bundled by esbuild into one CJS
-file that Claude Desktop runs with its own Node. Version 0.1.0 was the first public release; 0.2.0
-added the Windows port blind (no Windows machine) using `fusion:SetPrefs` + `fusion:SavePrefs()` into
-`Fusion.prefs`, exactly as on macOS; 0.3.0 followed a contributor's measurement that `SavePrefs` is
-nil on Resolve Free 21.2.2.9 on Windows (an upstream regression, not a sandbox quirk of this
-project) by replacing that channel with the OTIO one above, on both platforms, with no prefs
-fallback. Every other Windows fact in this file is still documented-not-measured until the checklist
-in `docs/windows.md` has been run by a contributor on that fact.
+are a file (`<state_dir>/next.otio`) the bridge reads by importing it as a timeline
+(`MediaPool:ImportTimelineFromFile`) and reading the marker it carries back; responses go back
+through a dedicated, always-empty timeline (`RLB_channel`) that the bridge exports to an OTIO JSON
+file (`<state_dir>/rlb_channel.otio`), the envelope hex-encoded into one marker's `Note` field,
+which the server reads from disk. The server is TypeScript on the v2 SDK
+(`@modelcontextprotocol/server`), bundled by esbuild into one CJS file that Claude Desktop runs
+with its own Node. Version 0.1.0 was the first public release; 0.2.0 added the Windows port blind
+(no Windows machine) using `fusion:SetPrefs` + `fusion:SavePrefs()` into `Fusion.prefs`, exactly as
+on macOS; 0.3.0 followed a contributor's measurement that `SavePrefs` is nil on Resolve Free
+21.2.2.9 on Windows (an upstream regression, not a sandbox quirk of this project) by replacing that
+channel with the OTIO one above, on both platforms, with no prefs fallback; 0.4.0 followed the same
+contributor's measurement that `loadfile` (and `dofile`/`io`/`require`/`package`/`debug`) is also
+nil in the Scripts-menu host on that build, which had made every request after the bridge's own
+startup save go unanswered forever (the request was never even reached: `load_request` returned a
+graceful `nil` and the loop just backed off), by reading the request the same mirror-of-Export way
+the response channel already does, instead of loadfile. `load`/`loadstring`/`setfenv`/`getfenv`
+remain available and still run the extracted text exactly as before. Every other Windows fact in
+this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
+a contributor on that fact.
 
 `README.md` is the user documentation (install, start and stop, the 15-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
@@ -43,18 +51,22 @@ Not negotiable without the user's say-so.
   state dir and the user Utility folder (its two Lua files), and never creates Resolve's folders.
 - Destructive tools take `confirm: bool = false` and refuse when false. Development never runs
   destructive Resolve operations except on objects the tests created; smoke runs and mutating Lua go
-  only to a scratch project the user names, never to a real edit. The one documented exception is the
-  bridge's own `RLB_channel` timeline (see "Architecture" below): it lives in whatever project is
-  open when the bridge starts, including a real edit, but stays empty, is never rendered and is never
-  switched to — accepted because `Timeline:Export` needs some timeline to export, and `SavePrefs` no
-  longer works on Windows.
+  only to a scratch project the user names, never to a real edit. The two documented exceptions are
+  the bridge's own `RLB_channel` timeline and, since 0.4.0 on a build where `loadfile` is nil, one
+  timeline per request imported from `next.otio` and deleted again right after its marker is read
+  (see "Architecture" below): both live in whatever project is open when the bridge starts, including
+  a real edit, but stay empty, are never rendered and are never left showing to the user (the current
+  timeline is restored around each) — accepted because `Timeline:Export`/`ImportTimelineFromFile` need
+  some timeline, and `SavePrefs`/`loadfile` no longer work on Windows.
 - When the user must click something in Resolve or Claude Desktop, stop and ask; never assume it
   happened. `make install` and `make dev-register` (it edits the real Claude config) only on request.
 - Never launch the loop via `fusion:Execute` or a startup `.scriptlib` (either holds Fusion's shared
   script executor for the session). Scripts-menu launch only.
 - The bridge never touches the channel while idle (only per request, plus one write at start and one
   on clean stop), never deletes files, never calls `os.exit`, never blocks longer than one request,
-  and stays one dependency-free file under 600 lines.
+  and stays one dependency-free file under 630 lines (raised from 600 in 0.4.0 for the
+  ImportTimelineFromFile request reader; it is a self-imposed discipline for auditability, not a
+  Resolve limit, so it moves again if a future fix needs more room).
 - Responses are capped and list tools paginate (`offset` + `limit`): every save re-exports the
   `RLB_channel` timeline to disk.
 - Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; `run_lua` and
@@ -94,18 +106,21 @@ Not negotiable without the user's say-so.
 
 ```
 Claude Desktop --stdio--> MCPB "DaVinci Resolve Lua MCP" = node ${__dirname}/server/index.js
-      | writes <state_dir>/next.lua (tmp + rename): return {v, id, session, op, ts, code=[==[...]==]}
+      | writes <state_dir>/next.otio (tmp + rename): a minimal OTIO doc, one RLBREQ marker whose
+      |        Note = hex(the Lua chunk text: return {v, id, session, op, ts, code=[==[...]==]})
       | polls  <state_dir>/rlb_channel.otio for the RLBSIG marker's Note = hex({"session":...,"resp":...})
       |        (same file and field on both platforms; fusion:SavePrefs is nil on Windows Resolve 21.2.2,
       |        so there is no prefs fallback)
-      | deletes next.lua after the response (Lua cannot delete files)
+      | deletes next.otio after the response (Lua cannot delete files)
       | first run: copies bridge/resolve_mcp_bridge.lua + scripts/claude_diag.lua into the user Utility folder
       v
 bridge/resolve_mcp_bridge.lua (Scripts-menu Lua state, holds live `resolve`)
-      loop: bmd.wait(0.05); bmd.fileexists -> loadfile -> new id & our session? ->
-            loadstring+setfenv+xpcall with captured print -> delete+recreate the RLBSIG marker on the
-            RLB_channel timeline (acquire_channel finds-or-creates it in the open project, restoring
-            the previously-current timeline) -> Timeline:Export(..., resolve.EXPORT_OTIO, ...)
+      loop: bmd.wait(0.05); bmd.fileexists -> MediaPool:ImportTimelineFromFile(next.otio) (loadfile is
+            nil in the Scripts-menu host, measured on Resolve 21.2.2 Windows free; the current timeline
+            is restored around the import) -> read the RLBREQ marker, delete the imported timeline ->
+            new id & our session? -> load+setfenv+xpcall with captured print -> delete+recreate the
+            RLBSIG marker on the RLB_channel timeline (acquire_channel finds-or-creates it in the open
+            project, restoring the previously-current timeline) -> Timeline:Export(..., resolve.EXPORT_OTIO, ...)
       a session record is combined into the same write once at start and once on clean stop; no
       fusion: or Export calls while idle; stop = op="stop"; takeover = session mismatch
       run needs the exact session id ("*" is for ping and stop only); a failed start save is retried once a second
@@ -130,19 +145,20 @@ bridge/resolve_mcp_bridge.lua (Scripts-menu Lua state, holds live `resolve`)
   win32; trailing `/` only on macOS). After three consecutive failed runs where `GetVersionString`
   also fails, the loop exits (status `no_reply`, `pid_alive` true).
 - Runtime state: `RLB_STATE_DIR` (default `~/.davinci-resolve-lua-mcp`, 0700 on macOS; Windows ignores
-  the mode and inherits the profile ACLs) holds `next.lua`, `next.lua.tmp`, `lock` (a pid file
+  the mode and inherits the profile ACLs) holds `next.otio`, `next.otio.tmp`, `lock` (a pid file
   hard-linked into place, taken per request, absent while idle), `lock.takeover` (exists only during
   the takeover of a dead holder's lock; one older than 30 s is abandoned and removed), `rlb_channel.otio`
   (the response/session channel, rewritten by the bridge's `Export`, absent until the first successful
   save) and `server.log`. No queue directories, no heartbeat file, no stop file.
   `retryTransient()` in `protocol.ts` retries `EBUSY`/`EPERM`/`EACCES` for about a second on the
-  request file's rename and delete only: Windows refuses both while the bridge's `loadfile` holds
-  `next.lua` open (it re-reads the file every 50 ms), and never on the lock (Node-to-Node, opened with
-  share-delete). `main.ts` also handles `SIGBREAK` (Windows Ctrl+Break); Claude Desktop stops the
-  server by closing stdin on both platforms (Windows cannot deliver SIGTERM).
-- Layout: `src/` (ten modules; `main.ts` is the wiring, `server.ts` the tools, `lua.ts` the snippets,
-  `protocol.ts` the slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the
-  self-install),
+  request file's rename and delete only, defensively: whether Resolve's own OTIO importer ever holds
+  `next.otio` open the way the old `loadfile` did (re-reading it every 50 ms) is unmeasured, and
+  never on the lock (Node-to-Node, opened with share-delete). `main.ts` also handles `SIGBREAK`
+  (Windows Ctrl+Break); Claude Desktop stops the server by closing stdin on both platforms (Windows
+  cannot deliver SIGTERM).
+- Layout: `src/` (eleven modules; `main.ts` is the wiring, `server.ts` the tools, `lua.ts` the
+  snippets, `protocol.ts` the slot and lock, `channel.ts` the `rlb_channel.otio` reader,
+  `requestOtio.ts` the `next.otio` writer, `bridgeInstall.ts` the self-install),
   `server/index.js` (built, git-ignored, shipped), `bridge/resolve_mcp_bridge.lua`, `scripts/`
   (`claude_diag.lua` ships; `gen-types.mjs`, `dev-register.mjs`, `set-version.mjs`, `smoke.mjs`,
   `release-notes.sh`, `registry-entry.mjs` are developer-only), `types/resolve_host.d.lua` +
@@ -271,17 +287,20 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
   which makes it return its internals instead of starting the loop; `start({resolve, fusion,
   state_dir, getenv})` injects the rest. `dkjson` and `io` come from `rawget(_G, "require")` and
   `rawget(_G, "io")` because `.luarc.json` disables `package` and `io`. Absolute paths everywhere.
-- `tests/lua/check_bridge.sh` gates: under 600 lines (five of headroom today), the two header lines,
-  the stamp literal, forbidden names on comment-stripped lines, exactly one `:SetPrefs(` and
+- `tests/lua/check_bridge.sh` gates: under 630 lines (raised from 600 in 0.4.0), the two header
+  lines, the stamp literal, forbidden names on comment-stripped lines, exactly one `:SetPrefs(` and
   `:GetPrefs(` call site (the in-memory `OWNER_KEY` guard), exactly zero `:SavePrefs(` call sites
-  (intentional: `SavePrefs` is confirmed nil on Windows, see "What this is"), and exactly one each of
-  `:AddMarker(`, `:DeleteMarkerAtFrame(` and `:Export(`. A new prefs call, a second write/export call
+  (intentional: `SavePrefs` is confirmed nil on Windows, see "What this is"), exactly one each of
+  `:AddMarker(`, `:DeleteMarkerAtFrame(` and `:Export(` (the response channel), and exactly one each
+  of `:ImportTimelineFromFile(` and `:DeleteTimelines(` (the request reader, replacing `loadfile`,
+  also confirmed nil on Windows). A new prefs call, a second write/export or import/delete call
   site, or a `debug.`/`io.` reference fails by design: reach `debug` through `gread`, keep channel
   writes inside `write_channel_once`/`save_channel`.
 - Node suite (`node --test` through `tsx`): never touches `~/Library`, `/Library` or `%APPDATA%`; the
-  `RLB_*` directories point at `tests/helpers/tmp.ts` temp dirs; `tests/helpers/fakeBridge.ts` answers
-  `next.lua` by rewriting a fake `rlb_channel.otio` (a full OTIO JSON skeleton with the `RLBSIG`
-  marker) and models the bridge's failure modes; tool tests use a recording `Bridge` stub
+  `RLB_*` directories point at `tests/helpers/tmp.ts` temp dirs; `tests/helpers/fakeBridge.ts` reads
+  `next.otio` (extracting and hex-decoding its RLBREQ marker, the way the real bridge's
+  ImportTimelineFromFile does) and answers by rewriting a fake `rlb_channel.otio` (a full OTIO JSON
+  skeleton with the `RLBSIG` marker) and models the bridge's failure modes; tool tests use a recording `Bridge` stub
   (`createServer` takes the interface) and assert on the captured Lua; the `fuscript`-backed tests
   skip themselves when Resolve is absent. Test files cannot use
   top-level `await` (CJS); use `existsSync` for skips. Files run concurrently, so after touching the
@@ -352,7 +371,7 @@ facts; a point release can change them.
   the Deliver page although `render_current_timeline` never calls `OpenPage` (from Edit in the
   2026-09-21 smoke run, from Color on 2026-09-24).
 
-### Windows (mostly documented, two facts measured)
+### Windows (mostly documented, several facts measured)
 
 From Blackmagic's shipped README unless marked otherwise.
 
@@ -360,21 +379,23 @@ From Blackmagic's shipped README unless marked otherwise.
 |---|---|
 | Per-user scripts folder | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility` (note the `Support` segment; the all-users root `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Fusion\Scripts` has none); documented, not measured |
 | `fusion:SavePrefs` | **measured nil** on Resolve Free 21.2.2.9, Windows 11, on every Fusion alias (`fusion`, `fu`, `app`) — an upstream regression matching several open issues against Resolve 21.2's Windows Free edition, not a sandbox quirk of this project. `SetPrefs`/`GetPrefs` still work (in-memory only). This is why the response channel is the `RLB_channel` timeline + OTIO export, not `Fusion.prefs`, on Windows |
+| `loadfile` (and `dofile`/`io`/`require`/`package`/`debug`) | **measured nil** on the same build, in both the Console and the Scripts-menu host (the macOS "Working" list two sections up does not hold here) — a second, independent regression from `SavePrefs`. `load`/`loadstring`/`setfenv`/`getfenv` are still functions; this is why the request reader is `MediaPool:ImportTimelineFromFile` + `load()` on the extracted text, not `loadfile`, on Windows |
 | `Timeline:Export(path, resolve.EXPORT_OTIO, resolve.EXPORT_NONE)` | **measured working**: writes a real, parseable JSON file at the given path on the same build where `SavePrefs` is nil; the marker lives at `tracks.markers[]` (the Stack level), not inside a child track's own `markers[]` |
+| `MediaPool:ImportTimelineFromFile(path, {importSourceClips=false, setProjectSettings=false})` | **measured working**, including on a minimal OTIO document this project hand-writes (not one Resolve itself exported) with no clips: ~250 ms per call, makes the imported timeline current (restored by the caller afterwards), and `GetMarkers()` on the result round-trips a marker's `Note` byte for byte; `MediaPool:DeleteTimelines({tl})` cleans it up afterwards |
 | `Fusion.prefs` | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Profiles\Default\Fusion.prefs` (forum-sourced, consistent with the `Support\Fusion` layout); still exists, still used by `claude_diag.lua`'s own self-test, no longer the server's channel; documented, not measured |
 | Scripting docs | `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting`; documented, not measured |
 | `fuscript` | `C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe` (unused by the tooling); documented, not measured |
 | State dir | `%USERPROFILE%\.davinci-resolve-lua-mcp`, stamped with forward slashes; documented, not measured |
 | Claude Desktop | `%APPDATA%\Claude\...`; the Microsoft Store build redirects it under `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\`; documented, not measured |
 
-Beyond the two measured rows above, nothing in the sandbox census, the takeover, `loadfile` with
-forward slashes, the ANSI-vs-UTF-8 `fopen` behind `loadfile` (a non-ASCII `%USERPROFILE%` may break
-it; `resolve_status` reports `state_dir_ascii`), `os.getenv("USERPROFILE")`, the shape of
-`MapPath("Profile:")` or the Utility scan has been measured on Windows. `docs/windows.md` is the
-checklist (run `claude_diag` from the Scripts menu; on a build where `SavePrefs` is nil, read its
-findings from the bins it creates in the Media Pool rather than decoding `RLBDiag`, which is never
-written); a contributor's measurement moves a line into the table above with the Resolve build it
-was measured on.
+Beyond the measured rows above, nothing in the takeover, `bmd.fileexists` with forward slashes
+(**measured working** in the Console only, not yet in the Scripts-menu host), the ANSI-vs-UTF-8
+`fopen` a file read would go through (a non-ASCII `%USERPROFILE%` may break it; `resolve_status`
+reports `state_dir_ascii`), `os.getenv("USERPROFILE")`, the shape of `MapPath("Profile:")` or the
+Utility scan has been measured on Windows. `docs/windows.md` is the checklist (run `claude_diag`
+from the Scripts menu; on a build where `SavePrefs` is nil, read its findings from the bins it
+creates in the Media Pool rather than decoding `RLBDiag`, which is never written); a contributor's
+measurement moves a line into the table above with the Resolve build it was measured on.
 
 ## Lua conventions
 
@@ -441,7 +462,7 @@ was measured on.
 - The request-slot lock is per request, never held while idle: `BridgeClient.request()` takes it,
   waits up to the request's own timeout for a live holder, releases it in `finally`; `status()`
   reports the holder without the lock; `main.ts` takes it for a moment at startup to remove a
-  leftover `next.lua`. Why: Claude Desktop launches the server several times on install and keeps one
+  leftover `next.otio`. Why: Claude Desktop launches the server several times on install and keeps one
   idle "era probe" sibling alive for the whole session, in utility processes with stdin on
   `/dev/null` (the stdin-closed exit path never fires there); a startup lock would be owned by that
   sibling for ever and every request would answer `lock_held`.

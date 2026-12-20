@@ -1,5 +1,5 @@
 // The server side of protocol v1: the single-instance lock, the
-// in-process mutex, the request slot `next.lua`, the channel poller and the liveness checks.
+// in-process mutex, the request slot `next.otio`, the channel poller and the liveness checks.
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -8,6 +8,7 @@ import { setTimeout as sleepFor } from 'node:timers/promises';
 import type { Logger } from './log.js';
 import { silentLogger } from './log.js';
 import { formatRequest, SESSION_RE, type RequestOp } from './lua.js';
+import { buildRequestOtio } from './requestOtio.js';
 import {
   CHANNEL_FILE_NAME,
   extractChannelBody,
@@ -125,7 +126,7 @@ export interface BridgeClientOptions {
   now?: (() => number) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
   isPidAlive?: ((pid: number) => boolean) | undefined;
-  /** Test seam: the two calls Windows may refuse while the bridge holds next.lua open (default node:fs/promises). */
+  /** Test seam: the two calls Windows may refuse while the bridge imports next.otio (default node:fs/promises). */
   fs?: Pick<typeof fsp, 'unlink' | 'rename'> | undefined;
   /** Platform whose path rules state_dir_match follows (default process.platform). */
   platform?: NodeJS.Platform | undefined;
@@ -136,8 +137,8 @@ export interface BridgeClientOptions {
   onRequest?: ((report: BridgeRequestReport) => void) | undefined;
 }
 
-export const REQUEST_FILE = 'next.lua';
-export const REQUEST_TMP_FILE = 'next.lua.tmp';
+export const REQUEST_FILE = 'next.otio';
+export const REQUEST_TMP_FILE = 'next.otio.tmp';
 export const LOCK_FILE = 'lock';
 export const FORCED_READ_EVERY = 20;
 /** How often a request re-tries a lock held by another live server (ms). */
@@ -183,9 +184,11 @@ export interface RetryOptions {
 
 /**
  * Run `fn`, retrying while it fails with a transient sharing error. Windows refuses unlink and
- * rename-over of a file another process holds open without FILE_SHARE_DELETE, and the C fopen
- * behind LuaJIT's loadfile grants no share-delete: the bridge re-loads next.lua every 50 ms while
- * it exists, so the server's delete (and a rename onto a leftover) can be refused for a few ms.
+ * rename-over of a file another process holds open without FILE_SHARE_DELETE; whether Resolve's own
+ * OTIO importer (MediaPool:ImportTimelineFromFile, which replaced loadfile as the request reader,
+ * nil in the Scripts-menu host on Resolve 21.2.2 Windows free) ever holds next.otio that way is
+ * unmeasured, so the server's delete (and a rename onto a leftover) is retried defensively for a
+ * few ms either way.
  */
 export async function retryTransient<T>(fn: () => Promise<T>, opts: RetryOptions = {}): Promise<T> {
   const attempts = opts.attempts ?? FS_RETRY_ATTEMPTS;
@@ -674,7 +677,7 @@ export class BridgeClient implements Bridge {
     }
 
     const id = randomUUID().replace(/-/g, '');
-    const body = formatRequest({
+    const luaText = formatRequest({
       id,
       session: op === 'run' ? session.session : '*',
       op,
@@ -682,9 +685,10 @@ export class BridgeClient implements Bridge {
       maxKb: this.maxResponseKb,
       code: opts.code,
     });
+    const body = buildRequestOtio(luaText);
     try {
       await fsp.writeFile(this.tmpPath, body, 'utf8');
-      // A leftover next.lua the bridge has open makes the rename-over fail on Windows for a few ms.
+      // A leftover next.otio the bridge is importing can make the rename-over fail on Windows for a few ms.
       await retryTransient(() => this.fs.rename(this.tmpPath, this.requestPath), { sleep: this.sleep });
     } catch (err) {
       await fsp.unlink(this.tmpPath).catch(() => undefined);
@@ -749,7 +753,7 @@ export class BridgeClient implements Bridge {
       }
     } finally {
       // The bridge cannot delete files; a slot that stays occupied is never re-run (same id). Windows
-      // may refuse the delete for a few ms while the bridge's loadfile holds the file: retried, then logged.
+      // may refuse the delete for a few ms while the bridge is importing the file: retried, then logged.
       try {
         await retryTransient(() => this.fs.unlink(this.requestPath), { sleep: this.sleep });
       } catch (err) {

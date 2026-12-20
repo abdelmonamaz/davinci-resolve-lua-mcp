@@ -17,7 +17,8 @@ export interface Config {
    * Request slot, lock and server.log live here (mode 0700 on POSIX; Windows inherits the profile
    * folder's ACLs). Absolute, no trailing separator; on win32 spelled with forward slashes
    * (C:/Users/x/.davinci-resolve-lua-mcp) because it is stamped into the Lua files and compared
-   * with the bridge's RLBSession.state_dir, and LuaJIT's loadfile accepts `/` on Windows.
+   * with the bridge's RLBSession.state_dir, and both LuaJIT's fopen and Resolve's own
+   * Export/ImportTimelineFromFile accept `/` on Windows.
    */
   stateDir: string;
   /** Resolve's user Utility scripts folder: the only Resolve path the server writes (native spelling). */
@@ -192,9 +193,10 @@ export function loadConfig(
 ): Config {
   const problems: string[] = [];
   let stateDir = readDir(env, 'RLB_STATE_DIR', defaultStateDir(home, platform), home, platform, problems);
-  // win32: the state dir is the one path that crosses into Lua. LuaJIT's fopen/loadfile and Node's
-  // fs both accept forward slashes on Windows, so the server spells it C:/Users/x/... everywhere
-  // (config, stamp, log, resolve_status) and stateDirStampProblem keeps refusing backslashes.
+  // win32: the state dir is the one path that crosses into Lua. bmd.fileexists, Export/
+  // ImportTimelineFromFile and Node's fs all accept forward slashes on Windows (loadfile is nil on
+  // this build and no longer used), so the server spells it C:/Users/x/... everywhere (config,
+  // stamp, log, resolve_status) and stateDirStampProblem keeps refusing backslashes.
   if (platform === 'win32') stateDir = stateDir.replace(/\\/g, '/');
   const stampProblem = stateDirStampProblem(stateDir);
   if (stampProblem) {

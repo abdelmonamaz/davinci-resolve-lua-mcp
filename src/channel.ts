@@ -22,8 +22,9 @@ interface OtioMarker {
   metadata?: { Resolve_OTIO?: { Note?: unknown } };
 }
 
-/** The RLBSIG marker's Note field (still hex), or undefined when the OTIO file has no such marker. */
-export function extractNoteHex(text: string): string | undefined {
+/** A named marker's Note field (still hex) in an OTIO document, or undefined when absent. Shared by
+ * the response channel (RLBSIG, below) and the request OTIO test helpers (RLBREQ, requestOtio.ts). */
+export function extractMarkerNoteHex(text: string, markerName: string): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -33,12 +34,17 @@ export function extractNoteHex(text: string): string | undefined {
   const markers = (parsed as { tracks?: { markers?: unknown } } | null)?.tracks?.markers;
   if (!Array.isArray(markers)) return undefined;
   for (const m of markers as OtioMarker[]) {
-    if (m && m.name === CHANNEL_MARKER_NAME) {
+    if (m && m.name === markerName) {
       const note = m.metadata?.Resolve_OTIO?.Note;
       return typeof note === 'string' ? note : undefined;
     }
   }
   return undefined;
+}
+
+/** The RLBSIG marker's Note field (still hex), or undefined when the OTIO file has no such marker. */
+export function extractNoteHex(text: string): string | undefined {
+  return extractMarkerNoteHex(text, CHANNEL_MARKER_NAME);
 }
 
 /** `session` and `resp`, still as `unknown`: callers validate only the field they need right now. */

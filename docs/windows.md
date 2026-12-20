@@ -23,7 +23,7 @@ below are Windows-measured.
 | Response/session channel | `<state_dir>/rlb_channel.otio`, written by `Timeline:Export` of the `RLB_channel` timeline; the `RLBSIG` marker's `Note` holds the hex-encoded envelope | Measured on Resolve Free 21.2.2.9, Windows 11 (`fusion:SavePrefs` is nil; `Export` to OTIO is not) |
 | `Fusion.prefs` | Still exists and is still used by `claude_diag.lua` for its own self-diagnosis (it calls `SavePrefs` and records whether that succeeded); no longer the server's response channel | Measured: `fusion:SavePrefs` returns a normal Lua error ("attempt to call a nil value") on this build, so `claude_diag`'s `RLBDiag` key is never actually written to `Fusion.prefs` here — read its findings from the bins it creates in Resolve instead (Step 3) |
 | Scripting reference for `scripting_api_docs` | `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting` | Shipped README (documented) |
-| State directory | `%USERPROFILE%\.davinci-resolve-lua-mcp`, stamped into the Lua files with forward slashes | Node's `os.homedir()`; LuaJIT's `loadfile` accepts `/` on Windows (measured) |
+| State directory | `%USERPROFILE%\.davinci-resolve-lua-mcp`, stamped into the Lua files with forward slashes | Node's `os.homedir()`; `loadfile` is nil on this build (measured, both the Console and the Scripts-menu host — see W3/W4 below), so forward slashes are exercised by `bmd.fileexists` and `MediaPool:ImportTimelineFromFile` instead, since 0.4.0 |
 | Claude Desktop folders | `%APPDATA%\Claude\` (direct-download installer); `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\` (Microsoft Store) | Claude Desktop documentation and issue reports |
 | `fuscript` (not used on Windows yet) | `C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe` | Shipped README (documented) |
 
@@ -160,7 +160,7 @@ every attempt as failed, and the script still finishes and creates its bins norm
 |---|---|---|---|---|
 | W1 | `Fusion.prefs` path (still used by `claude_diag`'s own self-test, no longer the server's channel) | Step 3.2 | `fusion.profile`, `fusion.prefs_path`, `fusion.prefs_exists` in `claude_diag.json` | `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Profiles/Default/Fusion.prefs` |
 | W2 | The free edition scans the per-user `Support\Fusion\Scripts\Utility` folder | Steps 1.3 to 1.5 | `fusion.scripts_root`, `fusion.scripts_utility` | `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility` |
-| W3 | `bmd.fileexists` and `loadfile` accept the forward-slash state dir | Steps 2.1 and 2.3 succeed | `state_dir.candidates[].next_exists`, `state_dir.chosen`, `request.*`, `request.control_loadfile_self_slashes` | both true |
+| W3 | `bmd.fileexists` accepts the forward-slash state dir; `loadfile` is callable | Steps 2.1 and 2.3 succeed | `state_dir.candidates[].next_exists`, `state_dir.chosen`, `request.*`, `request.control_loadfile_self_slashes` | `bmd.fileexists` true; **`loadfile` measured nil on Resolve Free 21.2.2.9, Windows 11**, in both the Console and the Scripts-menu host (`claude_diag.json`'s `request.loadfile` and the two `control_loadfile_self*` probes all report an `"attempt to call a nil value"` error) — a second, independent regression from `SavePrefs` (W4); this is why 0.4.0 reads the request file via `MediaPool:ImportTimelineFromFile` instead, see `CLAUDE.md`. On macOS both are true |
 | W4 | `fusion:SavePrefs` is callable | Step 3's `R.saves[]`/`claude_diag.json`'s `probes.SavePrefs` | | **measured nil on Resolve Free 21.2.2.9, Windows 11** (an upstream regression, not a sandbox quirk of this project); callable on macOS, single-digit ms, new inode every save |
 | W5 | Line endings of `Fusion.prefs` | `(Get-Content -Raw -LiteralPath $prefs) -match "`r`n"` | | LF |
 | W6 | A non-ASCII `%USERPROFILE%` survives LuaJIT's ANSI `fopen` | Only on such an account: set the State directory setting to a path containing `é`, reinstall, relaunch the script, `resolve_status` | `env.HOME`, `env.USERPROFILE` (mojibake means the code page is not UTF-8); `state_dir_ascii` in `resolve_status` | n/a |
@@ -168,7 +168,7 @@ every attempt as failed, and the script still finishes and creates its bins norm
 | W8 | A second click takes over cleanly | Step 2.7 | server log | measured live |
 | W9 | The smoke equivalent passes | Step 2 | | `make smoke` |
 | W10 | Round-trip latency | Step 2.5 | `ping_ms` | about 60 ms |
-| W11 | Sharing errors on `next.lua` (`EBUSY`, `EPERM`) and whether the retry absorbs them | Step 2.6 | server log | none on macOS |
+| W11 | Sharing errors on `next.otio` (`EBUSY`, `EPERM`) and whether the retry absorbs them | Step 2.6 | server log | none on macOS |
 | W12 | Claude Desktop substitutes `${HOME}` on Windows | Step 1.2: `state_dir` is `C:/Users/<you>/.davinci-resolve-lua-mcp` and `config_problems` is empty | | passed through literally, expanded by the server |
 | W13 | Claude Desktop's folders for your install kind | The next section | | `~/Library/Application Support/Claude/`, `~/Library/Logs/Claude/` |
 

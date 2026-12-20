@@ -1,15 +1,18 @@
-// A fake of the in-Resolve bridge for the Node tests: polls `<stateDir>/next.lua`, parses the
-// exact request text the server writes, and answers by rewriting `<stateDir>/rlb_channel.otio`
-// (a marker named RLBSIG on one track, its Note the hex of the combined `{session, resp}` body)
-// via tmp + rename, like the real bridge's Export. It reproduces the bridge behaviours the server
-// can observe (id de-duplication, one write for stop with state "stopped", error envelopes with
-// result null and prints) and offers failure modes for the protocol tests.
+// A fake of the in-Resolve bridge for the Node tests: polls `<stateDir>/next.otio`, extracts and
+// parses the exact request text the server hex-encoded into its RLBREQ marker (what the real
+// bridge gets back from ImportTimelineFromFile, since loadfile is nil in the Scripts-menu host),
+// and answers by rewriting `<stateDir>/rlb_channel.otio` (a marker named RLBSIG on one track, its
+// Note the hex of the combined `{session, resp}` body) via tmp + rename, like the real bridge's
+// Export. It reproduces the bridge behaviours the server can observe (id de-duplication, one write
+// for stop with state "stopped", error envelopes with result null and prints) and offers failure
+// modes for the protocol tests.
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { retryTransient } from '../../src/protocol.js';
-import { CHANNEL_FILE_NAME, CHANNEL_MARKER_NAME } from '../../src/channel.js';
+import { CHANNEL_FILE_NAME, CHANNEL_MARKER_NAME, decodeHex, extractMarkerNoteHex } from '../../src/channel.js';
+import { REQUEST_MARKER_NAME } from '../../src/requestOtio.js';
 
-export const BRIDGE_TAG = 'resolve_mcp_bridge v0.3.0';
+export const BRIDGE_TAG = 'resolve_mcp_bridge v0.4.0';
 
 export interface ParsedRequest {
   v: number;
@@ -145,7 +148,7 @@ export async function startFakeBridge(opts: FakeBridgeOptions): Promise<FakeBrid
   const pid = opts.pid ?? process.pid;
   const mode = opts.mode ?? 'normal';
   const channelPath = path.join(opts.stateDir, CHANNEL_FILE_NAME);
-  const requestPath = path.join(opts.stateDir, 'next.lua');
+  const requestPath = path.join(opts.stateDir, 'next.otio');
   const started = Math.floor(Date.now() / 1000);
   const seen = new Set<string>();
   const requests: ParsedRequest[] = [];
@@ -254,15 +257,17 @@ export async function startFakeBridge(opts: FakeBridgeOptions): Promise<FakeBrid
     if (busy || stopped) return;
     busy = true;
     try {
-      let text: string;
+      let otioText: string;
       try {
-        text = await fsp.readFile(requestPath, 'utf8');
+        otioText = await fsp.readFile(requestPath, 'utf8');
       } catch {
         return;
       }
       let req: ParsedRequest;
       try {
-        req = parseRequestFile(text);
+        const noteHex = extractMarkerNoteHex(otioText, REQUEST_MARKER_NAME);
+        if (noteHex === undefined) return;
+        req = parseRequestFile(decodeHex(noteHex));
       } catch {
         return;
       }

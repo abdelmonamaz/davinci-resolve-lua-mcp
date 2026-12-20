@@ -88,7 +88,7 @@ export interface RequestFields {
   code?: string | undefined;
 }
 
-/** The text of `next.lua` (protocol v1). Throws on a field the bridge would reject. */
+/** The Lua chunk text hex-encoded into `next.otio`'s marker (protocol v1). Throws on a field the bridge would reject. */
 export function formatRequest(f: RequestFields): string {
   if (!ID_RE.test(f.id)) throw new Error(`request id must match ${ID_RE}: ${JSON.stringify(f.id)}`);
   if (!SESSION_RE.test(f.session)) throw new Error(`session must match ${SESSION_RE}: ${JSON.stringify(f.session)}`);

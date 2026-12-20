@@ -628,9 +628,9 @@ async function finish(code) {
   } catch (err) {
     line('FAIL', 'client.close', err instanceof Error ? err.message : String(err));
   }
-  await check('lock and next.lua released after close', async () => {
+  await check('lock and next.otio released after close', async () => {
     const lock = join(st.stateDir, 'lock');
-    const req = join(st.stateDir, 'next.lua');
+    const req = join(st.stateDir, 'next.otio');
     const t0 = Date.now();
     while (Date.now() - t0 < 6000 && (existsSync(lock) || existsSync(req))) await sleep(100);
     expect(!existsSync(lock), `${lock} still exists`);

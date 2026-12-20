@@ -49,7 +49,7 @@ test('happy path: run, ping and stop, with the slot cleaned up and stop leaving 
     assert.equal(r.fake.requests[0]?.session, r.fake.session, 'run carries the exact session');
     assert.ok(Math.abs((r.fake.requests[0]?.ts ?? 0) - Date.now() / 1000) < 5, 'ts is now');
     assert.equal(r.fake.requests[0]?.max_kb, 64);
-    assert.equal(await exists(path.join(r.dirs.stateDir, REQUEST_FILE)), false, 'next.lua deleted after the response');
+    assert.equal(await exists(path.join(r.dirs.stateDir, REQUEST_FILE)), false, 'next.otio deleted after the response');
 
     const ping = await r.client.ping();
     assert.equal(ping.ok, true);
@@ -489,8 +489,8 @@ test('the session written by a bridge is re-read on every request (never cached)
   }
 });
 
-// Windows file semantics: the bridge's loadfile holds next.lua open without share-delete, so the
-// server's delete and rename-over can be refused (EBUSY/EPERM) for a few ms. The fake bridge is
+// Windows file semantics: whatever holds next.otio open while the bridge imports it (unmeasured)
+// could refuse the server's delete and rename-over (EBUSY/EPERM) for a few ms. The fake bridge is
 // Node-to-Node and never reproduces that, so the retry is proven through the injected fs seam.
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
 
