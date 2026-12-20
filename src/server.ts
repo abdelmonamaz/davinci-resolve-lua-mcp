@@ -26,11 +26,11 @@ import {
   timelineItemsSnippet,
   TRACK_TYPES,
 } from './lua.js';
-import type { Envelope } from './prefs.js';
+import type { Envelope } from './channel.js';
 import { BridgeError, START_INSTRUCTION, type Bridge } from './protocol.js';
 
 export const SERVER_NAME = 'davinci-resolve-lua-mcp';
-export const SERVER_VERSION = '0.2.0';
+export const SERVER_VERSION = '0.3.0';
 
 export const TOOL_NAMES = [
   'resolve_status',
@@ -227,8 +227,8 @@ export function createServer(deps: ServerDeps): McpServer {
         alive: status.alive,
         ...(status.reason ? { reason: status.reason, detail: status.detail } : {}),
         ...(status.alive ? {} : { start_instruction: START_INSTRUCTION }),
-        prefs_file: status.prefs_file ?? null,
-        prefs_mtime: status.prefs_mtime ?? null,
+        channel_file: status.channel_file ?? null,
+        channel_mtime: status.channel_mtime ?? null,
         session: status.session ?? null,
         pid_alive: status.pid_alive ?? null,
         ping: status.ping ?? null,
@@ -245,7 +245,6 @@ export function createServer(deps: ServerDeps): McpServer {
           auto_install: config.autoInstall,
           default_timeout_s: config.defaultTimeoutS,
           max_response_kb: config.maxResponseKb,
-          prefs_dir: config.prefsDir,
           docs_dir: config.docsDir,
           log_file: deps.logFile ?? null,
         },

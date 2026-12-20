@@ -12,7 +12,7 @@ The README's Security section describes the design and its known limits. Reports
 
 - A way for a process other than the MCP server to get Lua executed inside Resolve, beyond the documented fact that anyone who can write to the state directory already can.
 - A tool input that reaches a Lua chunk without passing through the escaping helper (a Lua injection).
-- The server writing anywhere other than its state directory and Resolve's user Utility scripts folder, or opening a network listener of any kind.
-- A way to make the bridge write Fusion preferences while idle, or to corrupt `Fusion.prefs`.
+- The server writing anywhere other than its state directory, Resolve's user Utility scripts folder, and the one dedicated `RLB_channel` timeline the bridge creates in the open project (never any other timeline, bin or project data), or opening a network listener of any kind.
+- A way to make the bridge write the channel (the `RLB_channel` timeline, its marker, or `rlb_channel.otio`) while idle, or to corrupt that file.
 
-Out of scope: `run_lua` doing what Claude was asked to do, and the last response being readable in `Fusion.prefs` by other local accounts. Both are documented behaviour.
+Out of scope: `run_lua` doing what Claude was asked to do; the `RLB_channel` timeline appearing in the open project's timeline list (it stays empty and is never rendered or shown); and the last response being readable in `rlb_channel.otio` by other local accounts with access to the state directory. All three are documented behaviour.

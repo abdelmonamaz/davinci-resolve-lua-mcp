@@ -1,8 +1,8 @@
 # DaVinci Resolve Lua MCP
 
-*Control the free edition of DaVinci Resolve 21.1 from Claude through a Lua script that runs inside Resolve. macOS and Windows (experimental), no Studio licence, no network.*
+*Control the free edition of DaVinci Resolve 21.1 from Claude through a Lua script that runs inside Resolve. macOS and Windows, no Studio licence, no network.*
 
-[![tests](https://github.com/saadk408/davinci-resolve-lua-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/saadk408/davinci-resolve-lua-mcp/actions/workflows/tests.yml) [![Release](https://img.shields.io/github/v/release/saadk408/davinci-resolve-lua-mcp)](https://github.com/saadk408/davinci-resolve-lua-mcp/releases/latest) [![License: MIT](https://img.shields.io/github/license/saadk408/davinci-resolve-lua-mcp)](LICENSE) ![Platforms: macOS, Windows (experimental)](https://img.shields.io/badge/platform-macOS_%7C_Windows_%28experimental%29-lightgrey) ![DaVinci Resolve 21.1 free edition](https://img.shields.io/badge/DaVinci_Resolve-21.1_free-blue)
+[![tests](https://github.com/saadk408/davinci-resolve-lua-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/saadk408/davinci-resolve-lua-mcp/actions/workflows/tests.yml) [![Release](https://img.shields.io/github/v/release/saadk408/davinci-resolve-lua-mcp)](https://github.com/saadk408/davinci-resolve-lua-mcp/releases/latest) [![License: MIT](https://img.shields.io/github/license/saadk408/davinci-resolve-lua-mcp)](LICENSE) ![Platforms: macOS, Windows](https://img.shields.io/badge/platform-macOS_%7C_Windows-lightgrey) ![DaVinci Resolve 21.1 free edition](https://img.shields.io/badge/DaVinci_Resolve-21.1_free-blue)
 
 ![Claude Desktop describing the open project next to the same project in DaVinci Resolve 21.1 free edition](docs/images/hero-image.png)
 
@@ -16,13 +16,13 @@ DaVinci Resolve 21.1 moved Python scripting and the external scripting API to th
 - **15 purpose-built tools**: project overview, project and timeline lists, Media Pool clips, timeline items, markers, timeline and project switching, rendering with status polling, and a search over Blackmagic's shipped scripting reference.
 - **`run_lua` for everything else**: any Lua 5.1 chunk runs inside Resolve with the live `resolve` object and returns JSON, captured `print` output and errors.
 - **One `.mcpb` bundle**: install it in Claude Desktop, and the server copies its two Lua scripts into Resolve's user scripts folder on first launch.
-- **No network**: the server and the script talk through a request file and Fusion's preferences. There are no sockets, no listeners and no telemetry.
+- **No network**: the server and the script talk through a request file and a Resolve timeline exported to disk. There are no sockets, no listeners and no telemetry.
 - **Fast enough to feel interactive**: about 60 ms per call, measured end to end on a Mac.
 
 ## Requirements
 
 - macOS (Apple Silicon is the only hardware measured).
-- Windows 10 or 11, experimental. The default paths come from Blackmagic's documentation and forum reports; nothing has been measured on Windows yet. [docs/windows.md](docs/windows.md) lists what to check.
+- Windows 10 or 11. Measured on Resolve Free 21.2.2.9: `fusion:SavePrefs` is nil on this build (an upstream regression, not specific to this project), so the response channel uses a dedicated timeline exported to OTIO instead; most other paths are still documented from Blackmagic's shipped README, not independently measured. [docs/windows.md](docs/windows.md) lists what is confirmed and what to check on your build.
 - DaVinci Resolve **21.1 free edition** (build 21.1.0.17 is the one measured). Studio is not needed and not targeted. Blackmagic documents neither this Lua host nor its sandbox, so a point release can change what works.
 - Claude Desktop. It ships the Node runtime the server needs (Node 20 or newer); nothing else is installed.
 - A project open in Resolve while you use the tools.
@@ -133,17 +133,16 @@ return { timeline = timeline:GetName(), start_timecode = timeline:GetStartTimeco
 
 ## Settings
 
-Claude Desktop shows these five settings when you install the extension. Keep the defaults for a standard Resolve installation. An empty folder field means the platform default from the [Paths](#paths) table.
+Claude Desktop shows these four settings when you install the extension. Keep the defaults for a standard Resolve installation. An empty folder field means the platform default from the [Paths](#paths) table.
 
-<img src="docs/images/claude-extension-settings.png" width="700" alt="The extension's settings page in Claude Desktop with the five settings">
+<img src="docs/images/claude-extension-settings.png" width="700" alt="The extension's settings page in Claude Desktop with the four settings">
 
 | Setting | Default | What it does |
 |---|---|---|
 | Resolve user scripts folder | platform default | Where the two Lua scripts are copied so they appear under `Workspace > Scripts`. The only Resolve folder ever written, and never created: launch Resolve once so it exists. |
 | Install the bridge scripts automatically | on | Copy (and update) `resolve_mcp_bridge.lua` and `claude_diag.lua` into the scripts folder when the server starts. Off means you copy them by hand. |
-| State directory | platform default | Where the request file, the lock and the server log live. On Windows prefer an ASCII-only path. |
+| State directory | platform default | Where the request file, the lock, the response channel file and the server log live. On Windows prefer an ASCII-only path. |
 | Default tool timeout (seconds) | 30 | How long a tool waits for the bridge before giving up, 1 to 300. `run_lua` can override it per call. |
-| Resolve Fusion prefs folder | platform default | The folder holding `<profile>/Fusion.prefs`, which the bridge answers through; the newest profile file is read. Set it only if `resolve_status` says `prefs_missing`. |
 
 ### Paths
 
@@ -151,26 +150,24 @@ Claude Desktop shows these five settings when you install the extension. Keep th
 |---|---|---|
 | Scripts folder (written) | `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Scripts/Utility` | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility` |
 | State directory (written) | `~/.davinci-resolve-lua-mcp` | `%USERPROFILE%\.davinci-resolve-lua-mcp` |
-| Fusion prefs folder (read) | `~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Profiles` | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Profiles` |
 | Scripting docs (read) | `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting` | `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting` |
 | Claude Desktop logs and extensions | `~/Library/Logs/Claude/`, `~/Library/Application Support/Claude/Claude Extensions/` | `%APPDATA%\Claude\logs\`, `%APPDATA%\Claude\Claude Extensions\` |
 
-The Windows paths are documented, not measured; the Fusion prefs folder is the least certain of them. A Microsoft Store install of Claude Desktop keeps its folders under `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\` instead.
+The Windows paths are documented, not measured, except the state directory and the response channel inside it, which a Windows contributor has measured working (see [docs/windows.md](docs/windows.md)). A Microsoft Store install of Claude Desktop keeps its folders under `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\` instead.
 
 <details>
 <summary>Environment variables (for the developer loop and tests)</summary>
 
-The settings map onto `RLB_SCRIPTS_DIR`, `RLB_AUTO_INSTALL`, `RLB_STATE_DIR`, `RLB_DEFAULT_TIMEOUT_S` and `RLB_PREFS_DIR`; the rest have no setting. A bad value falls back to its default and shows up in `resolve_status` under `config_problems`; the server never refuses to start over configuration.
+The settings map onto `RLB_SCRIPTS_DIR`, `RLB_AUTO_INSTALL`, `RLB_STATE_DIR` and `RLB_DEFAULT_TIMEOUT_S`; the rest have no setting. A bad value falls back to its default and shows up in `resolve_status` under `config_problems`; the server never refuses to start over configuration.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `RLB_SCRIPTS_DIR` | the scripts folder | Where the two Lua files go. |
 | `RLB_AUTO_INSTALL` | `true` | Self-install the two Lua files on start. |
-| `RLB_STATE_DIR` | the state directory | Holds `next.lua`, `next.lua.tmp`, `lock` and `server.log`. `~` and `${HOME}` are expanded; on Windows the server spells the path with forward slashes. |
+| `RLB_STATE_DIR` | the state directory | Holds `next.lua`, `next.lua.tmp`, `lock`, `rlb_channel.otio` (the response/session channel) and `server.log`. `~` and `${HOME}` are expanded; on Windows the server spells the path with forward slashes. |
 | `RLB_DEFAULT_TIMEOUT_S` | `30` | 1..300 seconds. |
 | `RLB_MAX_RESPONSE_KB` | `64` | Cap on a response's JSON, 1..192 KB. |
 | `RLB_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
-| `RLB_PREFS_DIR` | the Fusion prefs folder | Folder of `<profile>/Fusion.prefs` files; the newest one is read. |
 | `RLB_DOCS_DIR` | the scripting docs | Blackmagic's shipped reference, read by `scripting_api_docs`. Never written. |
 
 </details>
@@ -184,8 +181,8 @@ The settings map onto `RLB_SCRIPTS_DIR`, `RLB_AUTO_INSTALL`, `RLB_STATE_DIR`, `R
   - `permission_denied` or `error`: the operating-system message says why.
 - **`config_problems` names the state directory.** The path cannot be embedded in the bridge: it contains `]==]`, a double quote or a newline, starts with `@@`, or contains a backslash on macOS (Windows rewrites backslashes as forward slashes). Auto-install stays off until you change the State directory setting.
 - **I copied the script into `Scripts/Deliver`.** Resolve also offers that folder's scripts as selectable render start/end scripts in the Deliver page, which is not where the bridge belongs. Delete the copy and keep the script in `Scripts/Utility` only.
-- **`Fusion.prefs` is not updating.** The bridge writes preferences only when it answers a request, so first check that it is running (`resolve_status`). The newest `Fusion.prefs` under the prefs folder is the one read, whatever the profile is called; set the prefs-folder setting only if that folder is somewhere else. A save that fails while Resolve is writing the file is attempted up to five times, and a failed start save is retried once a second until it lands.
-- **`resolve_status` says `prefs_missing`.** No `Fusion.prefs` exists under the Fusion prefs folder. Launch Resolve at least once, or point the prefs-folder setting at the right folder. On Windows the default is documented but unmeasured; if your `Fusion.prefs` lives elsewhere, please report the path as [docs/windows.md](docs/windows.md) describes.
+- **`rlb_channel.otio` is not updating.** The bridge writes the channel only when it answers a request, so first check that it is running (`resolve_status`); `channel_file` in the answer is always the path, whether or not the file exists yet. A save that fails while Resolve is busy is attempted up to five times, and a failed start save is retried once a second until it lands.
+- **`resolve_status` says `never_started`.** This is the normal state before the bridge's first successful save, not an error: the channel file does not exist yet, or exists with no session recorded. Launch (or relaunch) `Workspace > Scripts > resolve_mcp_bridge` and ask again.
 - **A request is stuck, or a tool times out.** The bridge is busy on a long synchronous call or a modal dialog it cannot answer: wait for Resolve to finish, then retry. Requests older than 120 s are refused by the bridge and the server removes `next.lua` after a timeout, so nothing needs clearing by hand. For slow calls, raise the default timeout (up to 300 s) or pass `timeout_s` to `run_lua`.
 - **`resolve_status` says `lock_held`.** Another server kept the request slot for longer than the timeout: a second Claude Desktop entry, `make smoke`, or a dev-register loop. Stop it, or change the State directory setting. Remove the `lock` file in the state directory by hand only if the pid it names is not a server.
 - **On Windows, a tool answers with `EBUSY` or `EPERM` on `next.lua`.** Windows refuses to delete or replace a file another process holds open, and the bridge re-reads the request file every 50 ms, so the server retries for about a second. A persistent error means something else keeps the file open, usually an antivirus scanner: exclude the state directory from real-time scanning.
@@ -199,19 +196,24 @@ The settings map onto `RLB_SCRIPTS_DIR`, `RLB_AUTO_INSTALL`, `RLB_STATE_DIR`, `R
 <details>
 <summary>Prove that a call ran</summary>
 
-The last answer is in `Fusion.prefs`, hex-encoded. On macOS:
+The last answer is in `rlb_channel.otio` (in the state directory), hex-encoded inside the `RLBSIG` marker's `Note` field. On macOS or Windows alike, same `state_dir`:
 
 ```sh
-PREFS=~/Library/Application\ Support/Blackmagic\ Design/DaVinci\ Resolve/Fusion/Profiles/Default/Fusion.prefs
-grep -o 'RLBResp = "[^"]*"' "$PREFS" | cut -d: -f2 | tr -d '"' | xxd -r -p
+STATE=~/.davinci-resolve-lua-mcp   # or your configured state directory
+python3 -c "
+import json, sys
+doc = json.load(open('$STATE/rlb_channel.otio'))
+note = next(m['metadata']['Resolve_OTIO']['Note'] for m in doc['tracks']['markers'] if m['name'] == 'RLBSIG')
+print(bytes.fromhex(note).decode('utf-8'))
+"
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-$prefs = Join-Path $env:APPDATA 'Blackmagic Design\DaVinci Resolve\Support\Fusion\Profiles\Default\Fusion.prefs'
-$hex = ([regex]::Match((Get-Content -Raw -LiteralPath $prefs), 'RLBResp = "([^"]*)"').Groups[1].Value -split ':')[1]
-$bytes = [byte[]]::new($hex.Length / 2); for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring(2 * $i, 2), 16) }
+$otio = Get-Content -Raw -LiteralPath "$env:USERPROFILE\.davinci-resolve-lua-mcp\rlb_channel.otio" | ConvertFrom-Json
+$note = ($otio.tracks.markers | Where-Object { $_.name -eq 'RLBSIG' }).metadata.Resolve_OTIO.Note
+$bytes = [byte[]]::new($note.Length / 2); for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($note.Substring(2 * $i, 2), 16) }
 [Text.Encoding]::UTF8.GetString($bytes)
 ```
 
@@ -223,16 +225,17 @@ $bytes = [byte[]]::new($hex.Length / 2); for ($i = 0; $i -lt $bytes.Length; $i++
 > Anything that can write one file on this machine can run Lua inside Resolve with your privileges. Read a `run_lua` chunk before you approve it.
 
 - The state directory is that boundary. macOS creates it with mode 0700; Windows gives it your profile folder's permissions (the server sets none of its own).
-- The last response persists hex-encoded in `Fusion.prefs` until the next one overwrites it. On the measured Mac that file has mode 0666, so any local account can read the previous answer; on Windows it sits under `%APPDATA%`, private to your account by default (unmeasured). A clean stop marks the session record `stopped` and replaces the last answer with the stop acknowledgement.
-- The extension runs with your user's privileges, inside Claude Desktop's process model, with no sandbox of its own. It writes only its state directory and the two Lua files in Resolve's user scripts folder.
-- No network: the server opens no sockets and makes no requests. Files in, preferences out.
+- The last response persists hex-encoded in `rlb_channel.otio`, inside the state directory, until the next one overwrites it, so it inherits the state directory's own permissions rather than being world-readable. A clean stop marks the session record `stopped` and replaces the last answer with the stop acknowledgement.
+- The bridge also keeps one dedicated, always-empty timeline (`RLB_channel`) in whichever Resolve project is open when it starts, purely as the thing it exports to produce that file; it never populates, renders or switches to it.
+- The extension runs with your user's privileges, inside Claude Desktop's process model, with no sandbox of its own. It writes only its state directory, the two Lua files in Resolve's user scripts folder, and that one timeline inside the open project.
+- No network: the server opens no sockets and makes no requests. Files in, a timeline export out.
 
 ## Privacy Policy
 
 The extension runs entirely on your machine and sends nothing anywhere. The full policy is [PRIVACY.md](https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md); in short:
 
 - **Collection.** It processes what Claude sends it (Lua code, marker text, names, paths) and what Resolve answers (project, timeline, clip and marker metadata, media paths). No accounts, no credentials, no telemetry, analytics or crash reporting.
-- **Use and storage.** That data lives only in the request file (one call, then deleted), the last answer in `Fusion.prefs`, the server log (ids, timings, paths and error messages; never Lua code, arguments or results) and Claude Desktop's copy of that log.
+- **Use and storage.** That data lives only in the request file (one call, then deleted), the last answer in `rlb_channel.otio`, the server log (ids, timings, paths and error messages; never Lua code, arguments or results) and Claude Desktop's copy of that log.
 - **Third-party sharing.** None by the extension. Claude Desktop sends tool inputs and results to Anthropic as part of your conversation, under Anthropic's privacy policy; GitHub serves the download.
 - **Retention.** Until the next call or bridge launch overwrites the answer, until the log passes 5 MB, and otherwise until you delete the files as described under [Uninstall](#uninstall).
 - **Contact.** Questions: [open an issue](https://github.com/saadk408/davinci-resolve-lua-mcp/issues). Security problems: the repository's Security tab, as [SECURITY.md](https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/SECURITY.md) describes.
@@ -243,7 +246,7 @@ The extension runs entirely on your machine and sends nothing anywhere. The full
 2. Delete `resolve_mcp_bridge.lua` and `claude_diag.lua` from the scripts folder (see [Paths](#paths)); from a checkout on a Mac, `make uninstall-bridge` removes exactly those two files.
 3. Delete the state directory.
 
-The `Global.ResolveLuaBridge.*` keys stay in `Fusion.prefs` (under 2 KB after a clean stop: the session record, the stop answer and eight blanked keys). Remove them from Fusion's preferences if you want the file pristine.
+The `RLB_channel` timeline the bridge created stays in whichever project it was in; delete it from the Media Pool if you want that project pristine (a clean stop does not remove it, only answers `stopped` through it).
 
 ## Development
 
@@ -288,7 +291,7 @@ Releases: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which run
 Layout:
 
 - `bridge/resolve_mcp_bridge.lua`: the in-Resolve loop, one dependency-free file under 600 lines.
-- `src/`: the TypeScript server. `server.ts` holds the 15 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `prefs.ts` the `Fusion.prefs` reader, `bridgeInstall.ts` the self-install.
+- `src/`: the TypeScript server. `server.ts` holds the 15 tools, `lua.ts` every Lua snippet and the one string-escaping helper, `protocol.ts` the request slot and lock, `channel.ts` the `rlb_channel.otio` reader, `bridgeInstall.ts` the self-install.
 - `scripts/claude_diag.lua`: the sandbox diagnostic, also shipped in the bundle.
 - `tests/`: the Node suite; `tests/lua/`: the `fuscript` checks.
 - `docs/`: the Windows measurement checklist (`windows.md`) and the README's screenshots (`images/`).

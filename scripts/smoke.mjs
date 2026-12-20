@@ -195,9 +195,9 @@ function printStatus(s) {
     const started = typeof ses.started === 'number' ? new Date(ses.started * 1000).toISOString() : '?';
     console.log(`  session: ${ses.session} state=${ses.state} pid=${ses.pid} (alive ${s.pid_alive}) started=${started} bridge="${ses.bridge}" state_dir=${ses.state_dir} (${ses.state_dir_source}) match=${s.state_dir_match}`);
   } else {
-    console.log('  session: none (RLBSession absent from Fusion.prefs)');
+    console.log('  session: none (no session record in the channel file yet)');
   }
-  console.log(`  prefs: ${s.prefs_file ?? 'not found'} (mtime ${s.prefs_mtime ?? '?'})`);
+  console.log(`  channel: ${s.channel_file ?? 'not found'} (mtime ${s.channel_mtime ?? '?'})`);
   console.log(`  bridge_script: ${s.bridge_script?.outcome}: ${s.bridge_script?.message}`);
   console.log(`  lock: owned=${s.lock?.owned} path=${s.lock?.path}${s.lock?.holder_pid ? ` holder_pid=${s.lock.holder_pid}` : ''}`);
   const problems = asList(s.config_problems);

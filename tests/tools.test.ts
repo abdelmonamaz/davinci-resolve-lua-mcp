@@ -11,7 +11,7 @@ import type { InstallResult } from '../src/bridgeInstall.js';
 import { loadConfig } from '../src/config.js';
 import { DocsIndex } from '../src/docsSearch.js';
 import { silentLogger } from '../src/log.js';
-import type { Envelope } from '../src/prefs.js';
+import type { Envelope } from '../src/channel.js';
 import { BridgeClient, BridgeError, START_INSTRUCTION, type Bridge, type BridgeStatus, type RequestOptions } from '../src/protocol.js';
 import { createServer, TOOL_NAMES, type ServerDeps } from '../src/server.js';
 import { luaString, type RequestOp } from '../src/lua.js';
@@ -58,7 +58,7 @@ interface Rig {
 
 async function rig(bridge: Bridge = new StubBridge(), env: NodeJS.ProcessEnv = {}, extra: Pick<ServerDeps, 'onToolFailure' | 'onToolError'> = {}): Promise<Rig> {
   const dirs = await makeTempDirs();
-  const config = loadConfig({ RLB_STATE_DIR: dirs.stateDir, RLB_PREFS_DIR: dirs.prefsDir, RLB_DOCS_DIR: dirs.docsDir, RLB_SCRIPTS_DIR: dirs.scriptsDir, ...env }, dirs.root);
+  const config = loadConfig({ RLB_STATE_DIR: dirs.stateDir, RLB_DOCS_DIR: dirs.docsDir, RLB_SCRIPTS_DIR: dirs.scriptsDir, ...env }, dirs.root);
   const install: InstallResult = { outcome: 'up_to_date', message: 'current', scripts_dir: dirs.scriptsDir, state_dir: dirs.stateDir, files: [], checked_at: 'now' };
   const server = createServer({ config, bridge, docs: new DocsIndex(config.docsDir), install: async () => install, logger: silentLogger, logFile: path.join(dirs.stateDir, 'server.log'), ...extra });
   const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -389,14 +389,13 @@ test('end to end through the real BridgeClient and the fake bridge', async () =>
   const dirs = await makeTempDirs();
   const fake = await startFakeBridge({
     stateDir: dirs.stateDir,
-    prefsDir: dirs.prefsDir,
     responder: (req) => {
       if (req.op !== 'run') return { ok: true, result: { ok: true, product: 'DaVinci Resolve', version: '21.1.0.17', pid: process.pid, session: 'fake-session-1234', state_dir: dirs.stateDir, uptime_s: 3, bridge: BRIDGE_TAG, session_saved: true, start_save: { ok: true, attempts: 1, ms: 1 } } };
       if (req.code?.includes('IsStudio')) return { ok: true, result: { ok: true, product: 'DaVinci Resolve', version: '21.1.0.17', is_studio: false, current_page: 'edit', project: 'Demo' }, prints: [], ms: 1 };
       return { ok: true, result: { ok: true, name: 'Demo', unique_id: 'u1', timeline_count: 1 }, prints: [], ms: 1 };
     },
   });
-  const bridge = new BridgeClient({ stateDir: dirs.stateDir, prefsDir: dirs.prefsDir, maxResponseKb: 64, pollMs: 5 });
+  const bridge = new BridgeClient({ stateDir: dirs.stateDir, maxResponseKb: 64, pollMs: 5 });
   const r = await rig(bridge, {});
   try {
     const status = structured(await r.client.callTool({ name: 'resolve_status', arguments: {} }));

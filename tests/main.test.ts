@@ -38,7 +38,6 @@ async function rig(options: Omit<MainOptions, 'runtime'> = {}, beforeExitCapMs =
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const env = {
     RLB_STATE_DIR: dirs.stateDir,
-    RLB_PREFS_DIR: dirs.prefsDir,
     RLB_DOCS_DIR: dirs.docsDir,
     RLB_SCRIPTS_DIR: dirs.scriptsDir,
     RLB_AUTO_INSTALL: 'false',
@@ -62,7 +61,7 @@ async function rig(options: Omit<MainOptions, 'runtime'> = {}, beforeExitCapMs =
 
 /** A request the (silent) fake bridge never answers, so the lock stays held while it is pending. */
 async function holdSlot(r: Rig): Promise<{ pending: Promise<unknown>; stop: () => void }> {
-  const fake = await startFakeBridge({ stateDir: r.dirs.stateDir, prefsDir: r.dirs.prefsDir, mode: 'silent' });
+  const fake = await startFakeBridge({ stateDir: r.dirs.stateDir, mode: 'silent' });
   const pending = r.client.callTool({ name: 'run_lua', arguments: { code: 'return 1', timeout_s: 1 } });
   await waitFor(() => exists(r.lockPath));
   return { pending, stop: () => fake.stop() };

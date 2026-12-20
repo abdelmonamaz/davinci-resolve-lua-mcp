@@ -1,5 +1,5 @@
 // The server side of protocol v1: the single-instance lock, the
-// in-process mutex, the request slot `next.lua`, the prefs poller and the liveness checks.
+// in-process mutex, the request slot `next.lua`, the channel poller and the liveness checks.
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -9,21 +9,20 @@ import type { Logger } from './log.js';
 import { silentLogger } from './log.js';
 import { formatRequest, SESSION_RE, type RequestOp } from './lua.js';
 import {
-  extractResp,
-  extractSessionHex,
-  findPrefsFile,
-  parseEnvelope,
-  parseSession,
+  CHANNEL_FILE_NAME,
+  extractChannelBody,
+  parseEnvelopeField,
+  parseSessionField,
+  type ChannelBody,
   type Envelope,
   type Session,
-} from './prefs.js';
+} from './channel.js';
 
 export const START_INSTRUCTION =
   'in Resolve open a project and run Workspace > Scripts > resolve_mcp_bridge, then retry';
 
 export type BridgeErrorKind =
   | 'lock_held'
-  | 'prefs_missing'
   | 'never_started'
   | 'stopped'
   | 'bridge_error'
@@ -61,7 +60,7 @@ export interface BridgeRequestReport {
   lock_acquired_at?: number;
   written_at?: number;
   finished_at: number;
-  /** Prefs polls spent waiting for the reply. */
+  /** Channel-file polls spent waiting for the reply. */
   polls: number;
   /** UTF-8 size of the request file. */
   request_bytes?: number;
@@ -84,7 +83,6 @@ export type StatusReason =
   | 'resolve_gone'
   | 'no_reply'
   | 'bridge_error'
-  | 'prefs_missing'
   | 'lock_held';
 
 /** `owned` is true only while this process is inside a request; `holder_pid` is another live process inside one. */
@@ -98,8 +96,8 @@ export interface BridgeStatus {
   alive: boolean;
   reason?: StatusReason;
   detail?: string;
-  prefs_file?: string;
-  prefs_mtime?: string;
+  channel_file?: string;
+  channel_mtime?: string;
   session?: Session;
   pid_alive?: boolean;
   ping?: unknown;
@@ -117,10 +115,9 @@ export interface Bridge {
 
 export interface BridgeClientOptions {
   stateDir: string;
-  prefsDir: string;
   maxResponseKb: number;
   logger?: Logger | undefined;
-  /** Poll interval for the prefs file (default 25 ms). */
+  /** Poll interval for the channel file (default 25 ms). */
   pollMs?: number | undefined;
   /** Ping timeout used by status() (default 2000 ms). */
   pingTimeoutMs?: number | undefined;
@@ -235,9 +232,9 @@ function sameKey(a: PollKey | undefined, b: PollKey): boolean {
 
 export class BridgeClient implements Bridge {
   readonly stateDir: string;
-  readonly prefsDir: string;
   readonly lockPath: string;
   readonly requestPath: string;
+  readonly channelPath: string;
   private readonly tmpPath: string;
   private readonly maxResponseKb: number;
   private readonly log: Logger;
@@ -257,9 +254,9 @@ export class BridgeClient implements Bridge {
 
   constructor(opts: BridgeClientOptions) {
     this.stateDir = opts.stateDir;
-    this.prefsDir = opts.prefsDir;
     this.lockPath = path.join(opts.stateDir, LOCK_FILE);
     this.requestPath = path.join(opts.stateDir, REQUEST_FILE);
+    this.channelPath = path.join(opts.stateDir, CHANNEL_FILE_NAME);
     this.tmpPath = path.join(opts.stateDir, REQUEST_TMP_FILE);
     this.maxResponseKb = opts.maxResponseKb;
     this.log = opts.logger ?? silentLogger;
@@ -511,29 +508,53 @@ export class BridgeClient implements Bridge {
 
   // ---- session ------------------------------------------------------------------------------
 
-  private async locatePrefs(): Promise<{ path: string; mtimeMs: number }> {
-    const found = await findPrefsFile(this.prefsDir);
-    if (!found) {
-      throw new BridgeError(
-        'prefs_missing',
-        `no Fusion.prefs under ${this.prefsDir}`,
-        'check that DaVinci Resolve has been launched at least once on this computer, or set RLB_PREFS_DIR (the Fusion prefs folder setting) to its Fusion/Profiles folder (macOS: ~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Profiles; Windows: %APPDATA%\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Profiles)',
-        { prefs_dir: this.prefsDir },
-      );
+  /**
+   * Reads and decodes the channel file, tolerating a transient parse failure (Export() is not
+   * known to be atomic, unlike the prefs channel's measured rename-on-save) with up to `attempts`
+   * short retries before concluding real corruption. A missing file (the bridge has not written
+   * its first channel save, or never started) returns `{}`: the normal pre-start state, not an
+   * error — requireRunning turns an empty body into `never_started`.
+   */
+  private async readChannelBody(attempts = 5, delayMs = 20): Promise<ChannelBody> {
+    let lastErr: Error | undefined;
+    for (let i = 0; i < attempts; i++) {
+      const text = await this.readChannelText();
+      if (text === undefined) return {};
+      try {
+        return extractChannelBody(text);
+      } catch (err) {
+        lastErr = err as Error;
+        await this.sleep(delayMs);
+      }
     }
-    return found;
+    throw new BridgeError(
+      'bridge_error',
+      `the channel file ${this.channelPath} could not be parsed after ${attempts} attempts (${lastErr?.message ?? 'unknown error'})`,
+      'restart the bridge from the Scripts menu; if it persists, the installed bridge script and this server disagree on the protocol',
+    );
   }
 
-  /** Parse RLBSession out of the prefs text; undefined when the bridge never wrote one. */
-  private readSession(text: string): Session | undefined {
-    const hex = extractSessionHex(text);
-    if (hex === undefined || hex === '') return undefined;
+  private async readChannelText(): Promise<string | undefined> {
     try {
-      return parseSession(hex);
+      return await fsp.readFile(this.channelPath, 'utf8');
+    } catch (err) {
+      if (errnoCode(err) === 'ENOENT') return undefined;
+      throw new BridgeError(
+        'io_error',
+        `cannot read ${this.channelPath} (${(err as Error).message})`,
+        'check the file permissions of the state directory',
+      );
+    }
+  }
+
+  /** Validate the session field of a channel body; undefined when the bridge never wrote one. */
+  private readSession(body: ChannelBody): Session | undefined {
+    try {
+      return parseSessionField(body.sessionRaw);
     } catch (err) {
       throw new BridgeError(
         'bridge_error',
-        `RLBSession in Fusion.prefs is unreadable (${(err as Error).message})`,
+        `the channel's session record is unreadable (${(err as Error).message})`,
         START_INSTRUCTION,
       );
     }
@@ -640,16 +661,14 @@ export class BridgeClient implements Bridge {
 
   /** The request/response exchange proper; the caller holds the lock and releases it afterwards. */
   private async exchange(op: RequestOp, opts: RequestOptions, entry: number, report: BridgeRequestReport): Promise<Envelope> {
-    const prefs = await this.locatePrefs();
-    const text = await this.readText(prefs.path);
     // Read fresh every time: a stale session id sent to a live bridge makes that bridge exit.
-    const session = this.requireRunning(this.readSession(text), op);
+    const session = this.requireRunning(this.readSession(await this.readChannelBody()), op);
 
-    // Baseline before the request exists: a bridge tick plus a 1 to 6 ms save can land before a
-    // baseline taken afterwards, which would hide the response until an unrelated save.
+    // Baseline before the request exists: a bridge tick plus a save can land before a baseline
+    // taken afterwards, which would hide the response until an unrelated save.
     let last: PollKey | undefined;
     try {
-      last = pollKey(await fsp.stat(prefs.path));
+      last = pollKey(await fsp.stat(this.channelPath));
     } catch {
       last = undefined;
     }
@@ -690,19 +709,20 @@ export class BridgeClient implements Bridge {
         report.polls = polls;
         let st: fs.Stats | undefined;
         try {
-          st = await fsp.stat(prefs.path);
+          st = await fsp.stat(this.channelPath);
         } catch {
-          st = undefined; // mid-rename; try again next tick
+          st = undefined; // mid-export; try again next tick
         }
         const key = st ? pollKey(st) : undefined;
         const changed = key !== undefined && !sameKey(last, key);
         if (changed || polls % FORCED_READ_EVERY === 0) {
           if (key) last = key;
-          const resp = extractResp(await this.readText(prefs.path));
-          if (resp && resp.id === id) {
+          const polled = await this.readChannelBody();
+          const respId = (polled.respRaw as { id?: unknown } | undefined)?.id;
+          if (typeof respId === 'string' && respId === id) {
             let env: Envelope;
             try {
-              env = parseEnvelope(resp.hex);
+              env = parseEnvelopeField(polled.respRaw);
             } catch (err) {
               throw new BridgeError(
                 'bad_response',
@@ -740,30 +760,20 @@ export class BridgeClient implements Bridge {
     }
   }
 
-  private async readText(p: string): Promise<string> {
-    try {
-      return await fsp.readFile(p, 'utf8');
-    } catch (err) {
-      throw new BridgeError(
-        'io_error',
-        `cannot read ${p} (${(err as Error).message})`,
-        'check the file permissions of Fusion.prefs',
-      );
-    }
-  }
-
   // ---- status ---------------------------------------------------------------------------------
 
   /** Never throws; every failure becomes a reason. Used by resolve_status. */
   async status(): Promise<BridgeStatus> {
     const out: BridgeStatus = { alive: false, lock: this.lock, state_dir: this.stateDir };
+    out.channel_file = this.channelPath;
     try {
       out.lock = await this.inspectLock();
-      const prefs = await this.locatePrefs();
-      out.prefs_file = prefs.path;
-      out.prefs_mtime = new Date(prefs.mtimeMs).toISOString();
-      const text = await this.readText(prefs.path);
-      const session = this.readSession(text);
+      try {
+        out.channel_mtime = new Date((await fsp.stat(this.channelPath)).mtimeMs).toISOString();
+      } catch {
+        // not written yet: requireRunning below reports never_started
+      }
+      const session = this.readSession(await this.readChannelBody());
       if (session) {
         out.session = session;
         if (session.pid !== undefined && session.pid > 0) out.pid_alive = this.isPidAlive(session.pid);
@@ -807,7 +817,6 @@ export class BridgeClient implements Bridge {
 function kindToReason(kind: BridgeErrorKind): StatusReason {
   switch (kind) {
     case 'lock_held':
-    case 'prefs_missing':
     case 'never_started':
     case 'stopped':
     case 'resolve_gone':

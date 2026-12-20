@@ -119,14 +119,14 @@ try {
   }
 
   // 3. Probe: initialize, initialized, tools/list, resolve_status over stdio. Empty temp dirs stand in
-  // for the state, prefs and docs folders, so the answer is deterministic (prefs_missing) on every
-  // platform and the real user folders are never read. `...process.env` matters on Windows
-  // (SystemRoot, PATH, APPDATA).
-  const dirs = { state: path.join(tmp, 'state'), prefs: path.join(tmp, 'Profiles'), docs: path.join(tmp, 'docs') };
+  // for the state and docs folders, so the answer is deterministic (never_started, no channel file)
+  // on every platform and the real user folders are never read. `...process.env` matters on
+  // Windows (SystemRoot, PATH, APPDATA).
+  const dirs = { state: path.join(tmp, 'state'), docs: path.join(tmp, 'docs') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   const serverJs = path.join(unpacked, 'server', 'index.js');
   if (fs.existsSync(serverJs)) {
-    const env = { ...process.env, RLB_STATE_DIR: dirs.state, RLB_PREFS_DIR: dirs.prefs, RLB_DOCS_DIR: dirs.docs, RLB_AUTO_INSTALL: 'false', RLB_LOG_LEVEL: 'warn' };
+    const env = { ...process.env, RLB_STATE_DIR: dirs.state, RLB_DOCS_DIR: dirs.docs, RLB_AUTO_INSTALL: 'false', RLB_LOG_LEVEL: 'warn' };
     const r = await probe(serverJs, env);
     if (r.timedOut) bad(`the unpacked server did not exit within ${PROBE_TIMEOUT_MS / 1000} s of stdin closing`);
     else if (r.code !== 0) bad(`the unpacked server exited ${r.code} (see stderr below)`);

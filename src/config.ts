@@ -28,8 +28,6 @@ export interface Config {
   /** Response cap sent to the bridge as `max_kb`, 1..192. */
   maxResponseKb: number;
   logLevel: LogLevel;
-  /** Directory holding `<profile>/Fusion.prefs`; the newest profile file is used (native spelling). */
-  prefsDir: string;
   /** Blackmagic's shipped scripting docs (read-only, native spelling). */
   docsDir: string;
   problems: string[];
@@ -71,11 +69,6 @@ export function defaultStateDir(home: string, platform: Platform): string {
 export function defaultScriptsDir(home: string, platform: Platform, env: NodeJS.ProcessEnv): string {
   if (platform === 'win32') return path.win32.join(appDataDir(env, home), ...RESOLVE_WIN, 'Fusion', 'Scripts', 'Utility');
   return path.posix.join(home, RESOLVE_MAC, 'Fusion/Scripts/Utility');
-}
-
-export function defaultPrefsDir(home: string, platform: Platform, env: NodeJS.ProcessEnv): string {
-  if (platform === 'win32') return path.win32.join(appDataDir(env, home), ...RESOLVE_WIN, 'Fusion', 'Profiles');
-  return path.posix.join(home, RESOLVE_MAC, 'Fusion/Profiles');
 }
 
 export function defaultDocsDir(platform: Platform, env: NodeJS.ProcessEnv): string {
@@ -124,8 +117,8 @@ export function isAsciiPath(p: string): boolean {
 
 /**
  * A `user_config` setting with no manifest `default` that the user never saved reaches the server
- * as its unfilled placeholder: Claude Desktop 2.7032.0 passed `${user_config.scripts_dir}` and
- * `${user_config.prefs_dir}` literally (measured 2026-09-24).
+ * as its unfilled placeholder: Claude Desktop 2.7032.0 passed `${user_config.scripts_dir}`
+ * literally (measured 2026-09-24).
  */
 const UNFILLED_USER_CONFIG = /^\$\{user_config\.\w+\}$/;
 
@@ -222,7 +215,6 @@ export function loadConfig(
     if (isLogLevel(rawLevel.toLowerCase())) logLevel = rawLevel.toLowerCase() as LogLevel;
     else problems.push(`RLB_LOG_LEVEL="${rawLevel}" is not one of debug, info, warn, error; using info`);
   }
-  const prefsDir = readDir(env, 'RLB_PREFS_DIR', defaultPrefsDir(home, platform, env), home, platform, problems);
   const docsDir = readDir(env, 'RLB_DOCS_DIR', defaultDocsDir(platform, env), home, platform, problems);
   return {
     platform,
@@ -233,7 +225,6 @@ export function loadConfig(
     defaultTimeoutS,
     maxResponseKb,
     logLevel,
-    prefsDir,
     docsDir,
     problems,
   };

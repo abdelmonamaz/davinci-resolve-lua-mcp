@@ -3,9 +3,9 @@
   "manifest_version": "0.4",
   "name": "davinci-resolve-lua-mcp",
   "display_name": "DaVinci Resolve Lua MCP",
-  "version": "0.2.0",
-  "description": "Control the free edition of DaVinci Resolve 21.1 from Claude through a Lua script that runs inside Resolve. macOS and Windows (experimental), no Studio licence, no network.",
-  "long_description": "DaVinci Resolve 21.1 removed Python and external scripting from the free edition. This extension talks to Resolve through the one door left: a Lua script launched from Workspace > Scripts inside Resolve, which holds the live `resolve` object and executes Lua on behalf of the server. The server writes request files, the script answers through Fusion preferences; no network is involved. On first run the server copies its two Lua scripts into Resolve's user Utility scripts folder. Then, in Resolve, open a project and run Workspace > Scripts > resolve_mcp_bridge. Windows support is experimental: the paths follow Blackmagic's documented Windows layout (%APPDATA%\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\...) but have not been measured on a Windows machine; macOS is the reference platform. Every path can be overridden in the settings.",
+  "version": "0.3.0",
+  "description": "Control the free edition of DaVinci Resolve 21.1 from Claude through a Lua script that runs inside Resolve. macOS and Windows, no Studio licence, no network.",
+  "long_description": "DaVinci Resolve 21.1 removed Python and external scripting from the free edition. This extension talks to Resolve through the one door left: a Lua script launched from Workspace > Scripts inside Resolve, which holds the live `resolve` object and executes Lua on behalf of the server. The server writes request files; the script answers through a dedicated, always-empty timeline, exported to a JSON file the server reads, since Fusion's own preference-saving call was found to be broken on Resolve 21.2 (no network is involved either way). On first run the server copies its two Lua scripts into Resolve's user Utility scripts folder. Then, in Resolve, open a project and run Workspace > Scripts > resolve_mcp_bridge. Windows paths follow Blackmagic's documented layout (%APPDATA%\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\...); macOS is the reference platform. Every path can be overridden in the settings.",
   "author": {
     "name": "Saad Khan",
     "url": "https://github.com/saadk408"
@@ -30,8 +30,7 @@
         "RLB_SCRIPTS_DIR": "${user_config.scripts_dir}",
         "RLB_AUTO_INSTALL": "${user_config.auto_install_bridge}",
         "RLB_STATE_DIR": "${user_config.state_dir}",
-        "RLB_DEFAULT_TIMEOUT_S": "${user_config.default_timeout_s}",
-        "RLB_PREFS_DIR": "${user_config.prefs_dir}"
+        "RLB_DEFAULT_TIMEOUT_S": "${user_config.default_timeout_s}"
       }
     }
   },
@@ -63,12 +62,6 @@
       "default": 30,
       "min": 1,
       "max": 300,
-      "required": false
-    },
-    "prefs_dir": {
-      "type": "directory",
-      "title": "Resolve Fusion prefs folder",
-      "description": "The folder holding <profile>/Fusion.prefs, which the bridge answers through. Leave empty for the platform default: ~/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Profiles on macOS, %APPDATA%\\Blackmagic Design\\DaVinci Resolve\\Support\\Fusion\\Profiles on Windows (documented layout, unmeasured).",
       "required": false
     }
   },

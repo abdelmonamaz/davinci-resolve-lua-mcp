@@ -46,11 +46,18 @@ hits=$(printf '%s\n' "$code" | grep -nE "$PATTERN" || true)
 $hits"
 
 count() { printf '%s\n' "$code" | grep -c "$1"; }
-n=$(count ':SavePrefs('); [ "$n" = 1 ] || bad "expected exactly 1 SavePrefs call site, found $n"
-n=$(count ':SetPrefs('); [ "$n" = 1 ] || bad "expected exactly 1 SetPrefs call site, found $n"
+# SavePrefs is confirmed nil on this host (0.2.0's prefs channel, measured broken on Resolve
+# 21.2.2): zero call sites, on purpose, so a reintroduced call fails this gate until it is read.
+# SetPrefs/GetPrefs stay as the in-memory-only OWNER_KEY guard; the channel itself is the marker
+# + Export triplet below.
+n=$(count ':SavePrefs('); [ "$n" = 0 ] || bad "expected 0 SavePrefs call sites (nil on this host), found $n"
+n=$(count ':SetPrefs('); [ "$n" = 1 ] || bad "expected exactly 1 SetPrefs call site (the ownership guard), found $n"
 n=$(count ':GetPrefs('); [ "$n" = 1 ] || bad "expected exactly 1 GetPrefs call site (the stop guard), found $n"
+n=$(count ':AddMarker('); [ "$n" = 1 ] || bad "expected exactly 1 AddMarker call site (the channel write), found $n"
+n=$(count ':DeleteMarkerAtFrame('); [ "$n" = 1 ] || bad "expected exactly 1 DeleteMarkerAtFrame call site, found $n"
+n=$(count ':Export('); [ "$n" = 1 ] || bad "expected exactly 1 Export call site (the channel write), found $n"
 
 if [ "$fail" = 0 ]; then
-  printf 'check_bridge: OK (%s lines, headers, stamp, no forbidden calls, one SetPrefs/SavePrefs/GetPrefs)\n' "$lines"
+  printf 'check_bridge: OK (%s lines, headers, stamp, no forbidden calls, channel call sites)\n' "$lines"
 fi
 exit "$fail"
