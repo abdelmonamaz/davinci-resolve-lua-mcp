@@ -55,7 +55,7 @@ const TOOL_NAMES = [
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
   'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
-  'add_title', 'add_logo', 'add_lower_third',
+  'add_title', 'add_logo', 'add_lower_third', 'add_intro_outro',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -250,6 +250,7 @@ const st = {
   binId: undefined,
   importedClipId: undefined,
   lowerThirdMediaId: undefined,
+  bookendsTimelineId: undefined,
   prevTimelineId: undefined,
   prevTimelineName: undefined,
   prevPage: undefined,
@@ -263,6 +264,7 @@ function manualCleanup() {
   if (st.createId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-settings" (unique id ${st.createId})`);
   if (st.importedClipId) parts.push(`delete the imported "icon.png" Media Pool clip (unique id ${st.importedClipId})`);
   if (st.lowerThirdMediaId) parts.push(`delete the "RLB Lower Third" compound clip (unique id ${st.lowerThirdMediaId})`);
+  if (st.bookendsTimelineId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-bookends" (unique id ${st.bookendsTimelineId})`);
   if (st.binId) parts.push(`delete the "RLB_smoke_bin" Media Pool bin (unique id ${st.binId})`);
   if (st.jobId) parts.push(`remove render job ${st.jobId} from the Deliver page render queue`);
   if (st.renderDir) parts.push(`delete ${st.renderDir}`);
@@ -271,7 +273,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 45 tools', async () => {
+  await check('tools/list has the 46 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -1003,6 +1005,108 @@ return tl:GetStartTimecode()`);
       line('SKIP', 'delete_timeline_items', `no content on ${SMOKE_TIMELINE}`);
     }
 
+    if (st.importedClipId) {
+      // add_intro_outro ripple-shifts the WHOLE current timeline for its intro half, so this runs
+      // on its own throwaway timeline (never bridge-smoke) to keep every later check's frame
+      // numbers meaningful; current timeline is switched back to bridge-smoke right afterward.
+      await check(`create_timeline ${SMOKE_TIMELINE}-bookends for add_intro_outro (its own throwaway timeline, never bridge-smoke)`, async () => {
+        const r = await call('create_timeline', { name: `${SMOKE_TIMELINE}-bookends`, confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        st.bookendsTimelineId = r.data.unique_id;
+        return `unique id ${r.data.unique_id}, became_current ${r.data.became_current}`;
+      });
+
+      let sf, aStart, aEnd, bStart, bEnd;
+      if (st.bookendsTimelineId) {
+        await check('set up two icon.png clips with a gap on bookends V1, for add_intro_outro to shift', async () => {
+          const r = await lua(`${LUA_PRELUDE}local tl = find_tl(${luaStr(st.bookendsTimelineId)})
+if not tl then error("bookends timeline not found by unique id") end
+local mp = project:GetMediaPool()
+local function find_clip(folder, clip_id)
+  local clips = folder:GetClipList() or {}
+  for i = 1, #clips do
+    if clips[i]:GetUniqueId() == clip_id then return clips[i] end
+  end
+  local subs = folder:GetSubFolderList() or {}
+  for i = 1, #subs do
+    local found = find_clip(subs[i], clip_id)
+    if found then return found end
+  end
+  return nil
+end
+local icon = find_clip(mp:GetRootFolder(), ${luaStr(st.importedClipId)})
+if not icon then error("imported icon.png not found by unique id") end
+local sf = tl:GetStartFrame()
+local function place_at(start, dur)
+  local added = mp:AppendToTimeline({ { mediaPoolItem = icon, trackIndex = 1 } })
+  local item = added[1]
+  local s, e = sf + start, sf + start + dur
+  if s >= item:GetEnd() then item:SetEnd(e); item:SetStart(s) else item:SetStart(s); item:SetEnd(e) end
+  return item
+end
+local a = place_at(0, 100)
+local b = place_at(150, 100)
+return { sf = sf, a_start = a:GetStart(), a_end = a:GetEnd(), b_start = b:GetStart(), b_end = b:GetEnd() }`);
+          sf = r.sf;
+          aStart = r.a_start;
+          aEnd = r.a_end;
+          bStart = r.b_start;
+          bEnd = r.b_end;
+          return `clip a ${aStart}-${aEnd}, clip b ${bStart}-${bEnd}, gap ${aEnd}-${bStart}`;
+        });
+
+        await check('add_intro_outro refuses without confirm and without at least one of intro/outro', async () => {
+          const neither = await call('add_intro_outro', { confirm: true });
+          expect(neither.isError === true, `not refused: ${JSON.stringify(neither.data)}`);
+          expect(/at least one of intro or outro/.test(String(neither.data.error)), `error text ${JSON.stringify(neither.data.error)}`);
+          const refused = await call('add_intro_outro', { intro: { media_unique_id: st.importedClipId, track_index: 1 } });
+          expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+          expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        });
+
+        let introResult, outroResult;
+        await check('add_intro_outro inserts an intro (ripple-shifting both existing clips and the gap) and appends an outro', async () => {
+          const r = await call('add_intro_outro', {
+            intro: { media_unique_id: st.importedClipId, track_index: 1 },
+            outro: { media_unique_id: st.importedClipId, track_index: 1 },
+            confirm: true,
+          });
+          expect(!r.isError, r.data.error ?? r.text);
+          introResult = r.data.intro;
+          outroResult = r.data.outro;
+          expect(introResult && introResult.start === sf, `intro did not land at the timeline's start frame ${sf}: ${JSON.stringify(introResult)}`);
+          expect(introResult.end === sf + introResult.shifted_frames, `intro end does not match its own shifted_frames: ${JSON.stringify(introResult)}`);
+          return `intro ${JSON.stringify(introResult)}, outro ${JSON.stringify(outroResult)}`;
+        });
+
+        await check('the ripple preserved the original gap between the two clips, now shifted by the intro duration, and the outro landed after everything', async () => {
+          const r = await lua(`${LUA_PRELUDE}local tl = find_tl(${luaStr(st.bookendsTimelineId)})
+if not tl then error("bookends timeline not found by unique id") end
+local items = tl:GetItemListInTrack("video", 1) or {}
+local out = {}
+for i = 1, #items do out[i] = { name = items[i]:GetName(), start = items[i]:GetStart(), ["end"] = items[i]:GetEnd() } end
+return { items = out }`);
+          const shiftFrames = introResult.shifted_frames;
+          const items = asList(r.items).sort((a, b) => a.start - b.start);
+          expect(items.length === 4, `expected 4 items (intro, two shifted clips, outro), got ${items.length}: ${JSON.stringify(items)}`);
+          expect(items[0].start === sf && items[0].end === sf + shiftFrames, `intro item ${JSON.stringify(items[0])}`);
+          expect(items[1].start === aStart + shiftFrames && items[1].end === aEnd + shiftFrames, `first shifted clip ${JSON.stringify(items[1])}`);
+          expect(items[2].start === bStart + shiftFrames && items[2].end === bEnd + shiftFrames, `second shifted clip did not preserve the gap: ${JSON.stringify(items[2])}`);
+          expect(items[3].start === items[2].end, `outro did not land right after the last shifted clip: ${JSON.stringify(items[3])}`);
+          expect(items[3].end === items[3].start + outroResult.duration, `outro end/duration mismatch: ${JSON.stringify(items[3])}`);
+          return `4 items on V1, gap preserved at the shifted position, shifted by ${shiftFrames} frames, outro appended after everything`;
+        });
+
+        await check('set_current_timeline back to bridge-smoke before continuing', async () => {
+          const r = await call('set_current_timeline', { name: SMOKE_TIMELINE });
+          expect(!r.isError, r.data.error ?? r.text);
+          return `${JSON.stringify(r.data.name)} (index ${r.data.index})`;
+        });
+      }
+    } else {
+      line('SKIP', 'add_intro_outro', 'icon.png was not imported');
+    }
+
     let markersAdded = 0;
     const addMarker = (frame, name) => call('add_marker', { frame, color: 'Blue', name, note: SMOKE_TIMELINE, duration: 1 });
     if (hasContent) {
@@ -1205,6 +1309,8 @@ ${st.duplicateId ? `local dup = find_tl(${luaStr(st.duplicateId)})
 if dup then r.duplicate_deleted = project:GetMediaPool():DeleteTimelines({ dup }) else r.duplicate_deleted = "absent" end` : ''}
 ${st.createId ? `local created2 = find_tl(${luaStr(st.createId)})
 if created2 then r.created_deleted = project:GetMediaPool():DeleteTimelines({ created2 }) else r.created_deleted = "absent" end` : ''}
+${st.bookendsTimelineId ? `local bookends = find_tl(${luaStr(st.bookendsTimelineId)})
+if bookends then r.bookends_deleted = project:GetMediaPool():DeleteTimelines({ bookends }) else r.bookends_deleted = "absent" end` : ''}
 local smoke = find_tl(id)
 if smoke then r.deleted_timeline = project:GetMediaPool():DeleteTimelines({ smoke }) else r.deleted_timeline = "absent" end
 ${st.importedClipId ? `local function find_clip(folder, clip_id)
@@ -1251,6 +1357,7 @@ return r`);
     expect(r.smoke_present === false, `${SMOKE_TIMELINE} is still present. ${manualCleanup()}`);
     if (st.duplicateId) expect(r.duplicate_deleted === true || r.duplicate_deleted === 'absent', `duplicate DeleteTimelines returned ${JSON.stringify(r.duplicate_deleted)}. ${manualCleanup()}`);
     if (st.createId) expect(r.created_deleted === true || r.created_deleted === 'absent', `create_timeline DeleteTimelines returned ${JSON.stringify(r.created_deleted)}. ${manualCleanup()}`);
+    if (st.bookendsTimelineId) expect(r.bookends_deleted === true || r.bookends_deleted === 'absent', `bookends timeline DeleteTimelines returned ${JSON.stringify(r.bookends_deleted)}. ${manualCleanup()}`);
     if (st.importedClipId) expect(r.clip_deleted === true || r.clip_deleted === 'absent', `imported clip DeleteClips returned ${JSON.stringify(r.clip_deleted)}. ${manualCleanup()}`);
     if (st.lowerThirdMediaId) expect(r.lt_clip_deleted === true || r.lt_clip_deleted === 'absent', `lower third compound clip DeleteClips returned ${JSON.stringify(r.lt_clip_deleted)}. ${manualCleanup()}`);
     if (st.binId) expect(r.bin_deleted === true || r.bin_deleted === 'absent', `RLB_smoke_bin DeleteFolders returned ${JSON.stringify(r.bin_deleted)}. ${manualCleanup()}`);
@@ -1258,7 +1365,7 @@ return r`);
     if (st.prevTimelineId) expect(r.restored_timeline === true, `restoring the previous timeline: ${JSON.stringify(r.restored_timeline)}`);
     if (st.prevPage) expect(r.page === st.prevPage, `page is ${r.page}, expected ${st.prevPage}`);
     if (st.renderDir) rmSync(st.renderDir, { recursive: true, force: true });
-    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
+    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.bookendsTimelineId ? ' (incl. bookends)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
   });
 }
 

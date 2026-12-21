@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 45-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 46-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -70,9 +70,11 @@ Not negotiable without the user's say-so.
 - The same discipline applies to the files that grow with every new tool: `tests/check_server.sh`
   fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, `src/lua/color.ts`
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
-  `src/lua/titles.ts`, `src/lua/logo.ts` or `src/serverTitles.ts` exceeds 300, `tests/tools.test.ts`
-  exceeds 1300, or `tests/toolsTitles.test.ts` exceeds 400 (current sizes as of the 45-tool mark:
-  1377 / 1308 / 222 / 278 / 100 / 242 / 122 / 150 / 1182 / 271). These are navigability caps, not a
+  `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts` or
+  `src/serverBookends.ts` exceeds 300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts`
+  exceeds 400, or `tests/toolsBookends.test.ts` exceeds 300 (current sizes as of the 46-tool mark:
+  1383 / 1313 / 222 / 278 / 100 / 242 / 122 / 150 / 170 / 57 / 1182 / 271 / 104). These are
+  navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
   color-grading tools did: the
   Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported so every other
@@ -85,7 +87,10 @@ Not negotiable without the user's say-so.
   (`StubBridge`/`rig()`/`structured()`/`text()`, until then duplicated inside `tests/tools.test.ts`)
   out into `tests/helpers/rig.ts` so a new tool's test file is not forced to redefine it; adding
   `add_lower_third` later pushed `lua/titles.ts` back over its own cap, so `addLogoSnippet` was split
-  out again into `src/lua/logo.ts`, re-exported through `lua.ts` the same way), never to
+  out again into `src/lua/logo.ts`, re-exported through `lua.ts` the same way; `add_intro_outro` was
+  a new domain from the start — whole-timeline ripple-shifting, unrelated to titles/logo — so it got
+  its own `src/lua/bookends.ts` + `src/serverBookends.ts` + `tests/toolsBookends.test.ts` triple
+  straight away), never to
   just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
   `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
@@ -224,7 +229,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 45 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 46 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

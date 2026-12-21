@@ -33,6 +33,9 @@ import { addLowerThirdSnippet, addTitleSnippet } from './lua/titles.js';
 // add_logo was split into its own file once add_lower_third pushed lua/titles.ts over its cap.
 export { addLogoSnippet, type LogoCorner } from './lua/logo.js';
 import { addLogoSnippet } from './lua/logo.js';
+// add_intro_outro is a new domain from the start: whole-timeline ripple-shifting, unrelated to titles/logo.
+export { addIntroOutroSnippet, type BookendPlacement } from './lua/bookends.js';
+import { addIntroOutroSnippet } from './lua/bookends.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1343,6 +1346,9 @@ export function allSnippetSamples(): Record<string, string> {
     addLogoFullRange: addLogoSnippet('id2', 1, 'center', 0, 20, 100, { startFrame: 90000, durationFrames: 500 }),
     addLowerThird: addLowerThirdSnippet('Jane "Doe"\n', 'Text+', 2, 8, 15, 100, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }, { startFrame: 90000, durationFrames: 125 }),
     addLowerThirdFullRange: addLowerThirdSnippet('Credits', 'Scroll', 1, 50, 50, 70),
+    addIntroOutroBoth: addIntroOutroSnippet({ mediaUniqueId: 'id "intro"', trackIndex: 1 }, { mediaUniqueId: 'id2', trackIndex: 1 }),
+    addIntroOnly: addIntroOutroSnippet({ mediaUniqueId: 'id1', trackIndex: 2 }, undefined),
+    addOutroOnly: addIntroOutroSnippet(undefined, { mediaUniqueId: 'id2', trackIndex: 1 }),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

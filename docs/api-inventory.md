@@ -751,3 +751,103 @@ réutilisable — toutes les mesures ci-dessus confirmées par ce run (77 vérif
 
 **Hors périmètre, restant pour une session future** : `add_intro_outro`, `add_end_card` et
 `apply_fusion_template`/`add_fusion_transition` restent à construire.
+
+## Phase 6 (add_intro_outro) — insertion en tête/queue par décalage manuel
+
+`add_intro_outro` place un clip du Media Pool en tête et/ou en queue de la timeline courante.
+L'outro est un simple append (comme `add_overlay`/`add_logo` : toujours après ce qui existe déjà
+sur la piste, donc sans risque de collision). L'intro, en revanche, demande une vraie insertion
+avec décalage (« ripple ») de tout ce qui existe déjà — et aucune méthode de l'API ne fait cela
+pour un clip arbitraire du Media Pool (seules `Insert*IntoTimeline` le font, pour des titres,
+générateurs ou comps Fusion intégrés). Le mécanisme a donc été construit à la main, à partir de
+plusieurs faits mesurés en direct sur `"New Project 1"` qui corrigent des hypothèses implicites :
+
+- **Le ripple d'`InsertFusionTitleIntoTimeline` ne se limite pas à la piste vidéo 1.** Mesuré sur
+  une timeline à 2 pistes vidéo portant le même contenu sur V1 et V2 : insérer un titre Fusion au
+  milieu de V1 (après un `SetCurrentTimecode`) décale V1 **et** V2 de la durée du titre inséré — V2
+  se retrouve scindé avec un vide à la place, sans nouvel item. Seul l'item inséré lui-même est
+  limité à la piste 1 ; le ripple, lui, porte sur la timeline entière (toutes pistes vidéo, audio et
+  sous-titres). C'est ce comportement qui a été reproduit à la main pour `add_intro_outro`.
+- **`TimelineItem:SetStart`/`SetEnd` est dangereux pour un déplacement sur une longue distance
+  au-dessus de contenu existant.** Reproduit en ajoutant un 3e item loin à droite sur une piste qui
+  en contenait déjà deux, puis en tentant de le ramener à la frame 0 via `SetStart` puis `SetEnd` (ou
+  l'inverse) : l'état intermédiaire (une seule borne déplacée, l'autre encore loin) crée une plage
+  transitoire énorme qui écrase silencieusement tout contenu réel qu'elle traverse — les deux autres
+  items ont disparu. L'astuce « déplacer l'autre borne en premier », qui suffit pour les petits
+  déplacements adjacents utilisés ailleurs dans ce projet (`add_overlay`/`add_logo`/`add_lower_third`),
+  ne protège pas contre ce cas : elle ne marche que pour un déplacement court, pas sur une distance
+  arbitraire traversant du contenu réel.
+- **`TimelineItem:SetPosition({trackIndex, startFrame}, moveLinkedItems, subframePrecision)` est
+  atomique et sûr pour ce même déplacement longue distance.** Mesuré en ajoutant un item loin à
+  droite puis en le téléportant à la frame 0 par-dessus du contenu intermédiaire réel via
+  `SetPosition` : ce contenu intermédiaire reste intact (seul ce que la position finale recouvre
+  légitimement est déplacé, comportement attendu). C'est le mécanisme retenu pour repositionner
+  l'intro une fois la place ouverte.
+- **La propriété clip `"Frames"` de `MediaPoolItem:GetClipProperty` n'est pas fiable pour connaître
+  la durée de placement.** Sur `icon.png` (une image fixe), elle renvoie `"1"` (la longueur native du
+  fichier), alors que `AppendToTimeline` lui donne par défaut ~125 frames (un réglage projet qui ne
+  s'applique qu'au moment du placement, invisible depuis `GetClipProperty`). D'où l'adoption d'une
+  mesure défensive, valable pour tout type de média : un append-puis-lift réversible (voir
+  ci-dessous), plutôt qu'une lecture de propriété.
+
+**Algorithme retenu**, en deux temps : d'abord tout valider sans rien muter, ensuite muter d'un
+bloc.
+
+1. **Validation (aucune mutation)** : pour chaque bout demandé (intro/outro), vérifier que
+   `track_index` existe (`GetTrackCount("video")`), retrouver le clip par `unique_id` (parcours
+   récursif du Media Pool), puis **sonder** : l'ajouter (`AppendToTimeline`) sur sa piste cible, lire
+   sa durée réelle via `TimelineItem:GetDuration()` (seule source fiable, voir ci-dessus), puis le
+   retirer aussitôt par `Timeline:DeleteClips({probe_item}, false)` (lift : retire l'item sans
+   fermer le vide, donc sans aucun effet de bord si tout se passe bien). Si une sonde échoue, l'outil
+   répond une erreur propre et rien n'a encore été modifié.
+2. **Décalage (si intro demandée)** : parcourir chaque piste de chaque type
+   (`video`/`audio`/`subtitle`), trier les items de chaque piste par `GetEnd()` décroissant, et
+   décaler chacun de `+intro_frames` via `SetEnd` puis `SetStart`, dans cet ordre droite-à-gauche —
+   généralisation à N items de l'astuce « déplacer l'autre borne en premier » déjà utilisée ailleurs,
+   sûre ici car un décalage uniforme positif traité strictement de droite à gauche ne fait jamais
+   chevaucher un item déjà déplacé avec un item pas encore traité. Si un seul `SetStart`/`SetEnd`
+   échoue en cours de décalage, l'outil répond une erreur honnête nommant la piste/l'index concernés
+   et prévient que la timeline peut être partiellement décalée, en recommandant `backup_project`/une
+   inspection manuelle — aucune tentative d'annulation automatique, cohérent avec la philosophie du
+   projet (Resolve n'a pas d'API d'undo).
+3. **Placement de l'intro** : l'ajouter pour de vrai (elle atterrit loin à droite, après tout le
+   contenu désormais décalé, donc sans aucun risque de collision), puis la repositionner au tout
+   début via `SetPosition({trackIndex, startFrame})` — jamais `SetStart`/`SetEnd`, mesuré dangereux
+   ci-dessus.
+4. **Placement de l'outro (si demandée)** : un simple `AppendToTimeline` sur sa piste cible, après
+   l'intro si les deux sont demandées ensemble (l'ordre ne change rien, l'append est toujours relatif
+   à ce qui existe déjà).
+
+**Limites assumées pour cette v1** : les marqueurs ne sont **pas** décalés avec l'intro (à
+recréer après coup avec `add_markers_batch` si besoin — documenté dans la description de l'outil,
+pas de tentative de les retrouver/décaler automatiquement). Si le clip possède de l'audio lié, le
+comportement de `SetPosition`'s `moveLinkedItems=true` (son défaut) sur ce lien n'a pas été mesuré
+faute d'asset porteur d'audio dans ce dépôt — documenté comme non mesuré/best-effort, jamais
+présenté comme vérifié.
+
+**Découverte annexe sur le gate regex de `check_server.sh`** : une première version de
+`src/lua/bookends.ts` utilisait une fonction JS paramétrée par un `label` pour construire des noms
+d'identifiants Lua (`${label}_track`, produisant littéralement le texte `intro_track`/`outro_track`
+au moment de la génération). Le gate `check_server.sh` qui vérifie que toute valeur insérée dans une
+chaîne Lua passe par `luaString()`/`luaInt()` a signalé un faux positif sur des lignes comme
+`"intro" .. ": video track " .. ${label}_track .. " does not exist..."` : le regex ne distingue pas
+un trou `${}` qui tombe entre deux littéraux Lua séparés par `..` (donc jamais réellement *dans* une
+seule chaîne) d'un trou qui atterrit vraiment à l'intérieur de guillemets. Corrigé en réécrivant le
+fichier pour n'utiliser que des gabarits entièrement séparés et codés en dur
+(`introLookup`/`outroLookup`/`INTRO_PROBE`/`OUTRO_PROBE`/`INTRO_SHIFT_AND_PLACE`/`OUTRO_PLACE`),
+avec des identifiants Lua littéraux `intro_`/`outro_` directement dans le texte du gabarit ; `${}`
+n'est plus réservé qu'aux vraies valeurs utilisateur passées par `luaInt()`/`luaString()`.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `add_intro_outro` refuse sans confirm et
+sans au moins un de `intro`/`outro` ; sur une timeline jetable dédiée (jamais `bridge-smoke`
+elle-même, pour ne pas perturber les positions de frame supposées par les vérifications
+suivantes) portant deux clips `icon.png` avec un vide entre eux sur V1, l'appel avec intro et outro
+simultanés place l'intro en tête à la frame de départ de la timeline, décale les deux clips
+existants (et le vide entre eux) de la durée de l'intro (125 frames dans ce run), et ajoute l'outro
+juste après le dernier élément décalé — les 4 items retrouvés dans l'ordre et aux positions
+attendues. Confirmé aussi par un probe direct antérieur (`addIntroOutroSnippet` importé et appelé
+tel quel contre le vrai pont, hors harnais de smoke) avec le même résultat, et par la suite Node
+(120 tests passés, 5 ignorés) et le gate de bundle (46 outils).
+
+**Hors périmètre, restant pour une session future** : `add_end_card` et
+`apply_fusion_template`/`add_fusion_transition` restent à construire.
