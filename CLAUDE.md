@@ -501,6 +501,13 @@ facts; a point release can change them.
   retry with a larger `RLB_DEFAULT_TIMEOUT_S` rather than assume the bridge died -- `resolve_status`
   still answers normally while a render call like this is in flight from another process, but not
   from the same one still waiting on it (the per-request lock is held for that call's own duration).
+- Measured live (2026-12-21, Resolve 21.2.2.9 free, Windows): `TimelineItem:SetProperties` with
+  `AudioVolumeEnabled`/`AudioVolume` genuinely applies on a real audio-track item (`AudioVolume`
+  round-tripped 0 -> -6 via `GetProperties()` before/after, `AudioVolumeEnabled` stayed `true`),
+  confirming set_clip_properties' `audio_volume`/`audio_volume_enabled` work as more than a
+  silent no-op. `GetProperties()` on that item also returned `AudioPan`/`AudioPanEnabled` and
+  `AudioPitchSemiTones`/`AudioPitchCents`/`AudioPitchEnabled` (not exposed by this tool): Resolve
+  reports a full Audio* section per item once it has one, not only the keys last written.
 
 ### Windows (mostly documented, several facts measured)
 
