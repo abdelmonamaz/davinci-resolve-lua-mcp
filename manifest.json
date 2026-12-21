@@ -120,7 +120,8 @@
     { "name": "add_lower_third", "description": "Builds a text overlay as a reusable compound clip and places it non-destructively on any video track." },
     { "name": "add_intro_outro", "description": "Inserts an intro at the start (ripple-shifting the whole timeline) and/or appends an outro at the end." },
     { "name": "apply_fusion_template", "description": "Imports an external Fusion composition (.comp) onto one timeline item." },
-    { "name": "add_end_card", "description": "Builds a text end card as a reusable compound clip and appends it after everything on a video track." }
+    { "name": "add_end_card", "description": "Builds a text end card as a reusable compound clip and appends it after everything on a video track." },
+    { "name": "make_vertical_variant", "description": "Duplicates the current timeline into a vertical (portrait) variant and crops every clip to fill the new frame." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

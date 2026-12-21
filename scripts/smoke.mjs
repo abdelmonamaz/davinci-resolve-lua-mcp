@@ -56,6 +56,7 @@ const TOOL_NAMES = [
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
   'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
   'add_title', 'add_logo', 'add_lower_third', 'add_intro_outro', 'apply_fusion_template', 'add_end_card',
+  'make_vertical_variant',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -253,6 +254,7 @@ const st = {
   endCardMediaId: undefined,
   bookendsTimelineId: undefined,
   fusionTemplateTimelineId: undefined,
+  verticalVariantId: undefined,
   prevTimelineId: undefined,
   prevTimelineName: undefined,
   prevPage: undefined,
@@ -269,6 +271,7 @@ function manualCleanup() {
   if (st.endCardMediaId) parts.push(`delete the "RLB End Card" compound clip (unique id ${st.endCardMediaId})`);
   if (st.bookendsTimelineId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-bookends" (unique id ${st.bookendsTimelineId})`);
   if (st.fusionTemplateTimelineId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-fusiontpl" (unique id ${st.fusionTemplateTimelineId})`);
+  if (st.verticalVariantId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-vertical" (unique id ${st.verticalVariantId})`);
   if (st.binId) parts.push(`delete the "RLB_smoke_bin" Media Pool bin (unique id ${st.binId})`);
   if (st.jobId) parts.push(`remove render job ${st.jobId} from the Deliver page render queue`);
   if (st.renderDir) parts.push(`delete ${st.renderDir}`);
@@ -277,7 +280,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 48 tools', async () => {
+  await check('tools/list has the 49 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -1022,6 +1025,31 @@ return tl:GetStartTimecode()`);
         return `scratch timeline cleaned up; compound clip ${st.endCardMediaId} left in the Media Pool as a reusable asset`;
       });
 
+      await check(`make_vertical_variant refuses without confirm, then duplicates ${SMOKE_TIMELINE} into a 1080x1920 variant and crops every video item`, async () => {
+        const refused = await call('make_vertical_variant', { new_name: `${SMOKE_TIMELINE}-vertical` });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        const r = await call('make_vertical_variant', { new_name: `${SMOKE_TIMELINE}-vertical`, confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        st.verticalVariantId = r.data.unique_id;
+        expect(r.data.source === SMOKE_TIMELINE, `source ${JSON.stringify(r.data.source)}`);
+        expect(r.data.after?.timelineResolutionWidth === '1080' && r.data.after?.timelineResolutionHeight === '1920', `after ${JSON.stringify(r.data.after)}`);
+        const items = r.data.items ?? [];
+        // Scaling=Crop is measured (set_cinematic_crop) to refuse on a generator item such as
+        // bridge-smoke's own Solid Color item from the earlier create_timeline measurement, so
+        // items_failed is reported, not asserted empty.
+        expect(items.length > 0, `no items reported: ${JSON.stringify(r.data)}`);
+        return `vertical variant ${JSON.stringify(r.data.name)} (unique id ${r.data.unique_id}); items ${JSON.stringify(r.data.items?.map((it) => it.unique_id))}, items_failed ${JSON.stringify(r.data.items_failed)}`;
+      });
+
+      await check(`${SMOKE_TIMELINE} itself is untouched by make_vertical_variant (still the current timeline, same item count)`, async () => {
+        const list = await call('list_timelines');
+        expect(!list.isError, list.data.error ?? list.text);
+        const current = (list.data.timelines ?? []).find((t) => t.unique_id === list.data.current_unique_id);
+        expect(current?.name === SMOKE_TIMELINE, `current timeline is ${JSON.stringify(current?.name)}, expected ${SMOKE_TIMELINE}`);
+        return `current timeline is still ${SMOKE_TIMELINE}`;
+      });
+
       await check('delete_timeline_items refuses without confirm, then removes the trimmed item, the overlay, the title, the logo, the lower third and the end card from V1', async () => {
         const ids = [appendedItemId, overlayItemId, titleItemId, logoItemId, lowerThirdItemId, endCardItemId];
         const refused = await call('delete_timeline_items', { unique_ids: ids });
@@ -1436,6 +1464,8 @@ ${st.bookendsTimelineId ? `local bookends = find_tl(${luaStr(st.bookendsTimeline
 if bookends then r.bookends_deleted = project:GetMediaPool():DeleteTimelines({ bookends }) else r.bookends_deleted = "absent" end` : ''}
 ${st.fusionTemplateTimelineId ? `local fusiontpl = find_tl(${luaStr(st.fusionTemplateTimelineId)})
 if fusiontpl then r.fusiontpl_deleted = project:GetMediaPool():DeleteTimelines({ fusiontpl }) else r.fusiontpl_deleted = "absent" end` : ''}
+${st.verticalVariantId ? `local vertical = find_tl(${luaStr(st.verticalVariantId)})
+if vertical then r.vertical_deleted = project:GetMediaPool():DeleteTimelines({ vertical }) else r.vertical_deleted = "absent" end` : ''}
 local smoke = find_tl(id)
 if smoke then r.deleted_timeline = project:GetMediaPool():DeleteTimelines({ smoke }) else r.deleted_timeline = "absent" end
 ${st.importedClipId ? `local function find_clip(folder, clip_id)
@@ -1498,6 +1528,7 @@ return r`);
     if (st.createId) expect(r.created_deleted === true || r.created_deleted === 'absent', `create_timeline DeleteTimelines returned ${JSON.stringify(r.created_deleted)}. ${manualCleanup()}`);
     if (st.bookendsTimelineId) expect(r.bookends_deleted === true || r.bookends_deleted === 'absent', `bookends timeline DeleteTimelines returned ${JSON.stringify(r.bookends_deleted)}. ${manualCleanup()}`);
     if (st.fusionTemplateTimelineId) expect(r.fusiontpl_deleted === true || r.fusiontpl_deleted === 'absent', `fusiontpl timeline DeleteTimelines returned ${JSON.stringify(r.fusiontpl_deleted)}. ${manualCleanup()}`);
+    if (st.verticalVariantId) expect(r.vertical_deleted === true || r.vertical_deleted === 'absent', `vertical variant timeline DeleteTimelines returned ${JSON.stringify(r.vertical_deleted)}. ${manualCleanup()}`);
     if (st.importedClipId) expect(r.clip_deleted === true || r.clip_deleted === 'absent', `imported clip DeleteClips returned ${JSON.stringify(r.clip_deleted)}. ${manualCleanup()}`);
     if (st.lowerThirdMediaId) expect(r.lt_clip_deleted === true || r.lt_clip_deleted === 'absent', `lower third compound clip DeleteClips returned ${JSON.stringify(r.lt_clip_deleted)}. ${manualCleanup()}`);
     if (st.endCardMediaId) expect(r.ec_clip_deleted === true || r.ec_clip_deleted === 'absent', `end card compound clip DeleteClips returned ${JSON.stringify(r.ec_clip_deleted)}. ${manualCleanup()}`);
@@ -1506,7 +1537,7 @@ return r`);
     if (st.prevTimelineId) expect(r.restored_timeline === true, `restoring the previous timeline: ${JSON.stringify(r.restored_timeline)}`);
     if (st.prevPage) expect(r.page === st.prevPage, `page is ${r.page}, expected ${st.prevPage}`);
     if (st.renderDir) rmSync(st.renderDir, { recursive: true, force: true });
-    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.bookendsTimelineId ? ' (incl. bookends)' : ''}${st.fusionTemplateTimelineId ? ' (incl. fusiontpl)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.endCardMediaId ? ', end card compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
+    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.bookendsTimelineId ? ' (incl. bookends)' : ''}${st.fusionTemplateTimelineId ? ' (incl. fusiontpl)' : ''}${st.verticalVariantId ? ' (incl. vertical variant)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.endCardMediaId ? ', end card compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
   });
 }
 

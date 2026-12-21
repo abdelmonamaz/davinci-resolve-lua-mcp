@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 48 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 49 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -32,6 +32,7 @@ import {
   listClipsSnippet,
   listProjectsSnippet,
   listTimelinesSnippet,
+  makeVerticalVariantSnippet,
   MARKER_COLORS,
   type MarkerBatchInput,
   openProjectSnippet,
@@ -113,6 +114,7 @@ export const TOOL_NAMES = [
   'add_intro_outro',
   'apply_fusion_template',
   'add_end_card',
+  'make_vertical_variant',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -1312,6 +1314,41 @@ export function createServer(deps: ServerDeps): McpServer {
       }),
   );
 
+
+  // 49. make_vertical_variant ---------------------------------------------------------------------
+  server.registerTool(
+    'make_vertical_variant',
+    {
+      title: 'Build a vertical variant of the current timeline',
+      description:
+        "Builds a vertical (portrait) variant of the current timeline without touching it: duplicates it (Timeline:DuplicateTimeline, new_name), resizes the duplicate to width x height (default 1080x1920) with timelineInputResMismatchBehavior='scaleToCrop', then sets Scaling=Crop on every video-track item of the duplicate so each clip fills the new frame by a centered crop instead of letterboxing. Timeline:SmartReframe() (Resolve's native subject-tracking reframe) was measured live on this Free-edition install to be a clean, consistent refusal, matching TimelineItem:AddTransition's pattern: it returns false every time, Project:GetSmartReframeStatus().JobStatus stays 'Inactive', and every Transform property is left untouched, on both a nested-timeline clip and a still image (resolve:IsStudio() confirms this install is Free) — so this tool skips calling it. DuplicateTimeline gives every item a brand-new unique_id, never the source timeline's own ids: use the returned items list with set_clip_properties to fine-tune any clip's Pan/Tilt/Zoom for real per-clip reframing (by hand, or from a future computed reframe plan) on top of the default centered crop. Adds a permanent, visible timeline to the open project: refuses unless confirm is true.",
+      inputSchema: z.object({
+        new_name: z.string().min(1).max(500).describe('Name for the new vertical timeline, e.g. "Montage v1 vertical".'),
+        width: z.int().min(1).max(100_000).default(1080).describe('Target resolution width in pixels.'),
+        height: z.int().min(1).max(100_000).default(1920).describe('Target resolution height in pixels.'),
+        confirm: z.boolean().default(false).describe('Must be true; set it only after the user has agreed to add this timeline.'),
+      }),
+      outputSchema: z.looseObject({
+        source: z.string(),
+        name: z.string().optional(),
+        unique_id: z.string().optional(),
+        width: z.number().optional(),
+        height: z.number().optional(),
+        before: anyRecord.optional(),
+        after: anyRecord.optional(),
+        items: z.array(z.looseObject({ track_index: z.number(), unique_id: z.string(), name: z.string(), start: z.number(), end: z.number() })).optional(),
+        items_failed: z.array(z.string()).optional(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ new_name, width, height, confirm }) =>
+      guard('make_vertical_variant', async () => {
+        if (!confirm) return fail(`refused: building a vertical variant named ${JSON.stringify(new_name)} needs confirm=true; ask the user, then call again with confirm=true`, { requested_name: new_name });
+        const r = await runSnippet(makeVerticalVariantSnippet(new_name, width, height));
+        if ('result' in r) return r.result;
+        return ok({ ...r.data, items: asList(r.data['items']), items_failed: asList(r.data['items_failed']) });
+      }),
+  );
 
   registerColorTools(server, { config, guard, runSnippet });
   registerTitleTools(server, { guard, runSnippet });

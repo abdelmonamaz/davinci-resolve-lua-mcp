@@ -43,6 +43,10 @@ import { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
 // but places with a plain append rather than the start_frame/duration_frames range dance.
 export { addEndCardSnippet } from './lua/endCard.js';
 import { addEndCardSnippet } from './lua/endCard.js';
+// make_vertical_variant is a new domain from the start: it duplicates+resizes a timeline, unrelated
+// to any Phase 6 title/overlay mechanism.
+export { makeVerticalVariantSnippet } from './lua/reframe.js';
+import { makeVerticalVariantSnippet } from './lua/reframe.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1358,6 +1362,7 @@ export function allSnippetSamples(): Record<string, string> {
     addOutroOnly: addIntroOutroSnippet(undefined, { mediaUniqueId: 'id2', trackIndex: 1 }),
     applyFusionTemplate: applyFusionTemplateSnippet('id "item"', '/Users/x/kit "brand"/end_card.comp'),
     addEndCard: addEndCardSnippet('Merci d\'avoir regardé "la vidéo"\n', 'Text+', 1, 50, 50, 100, 90, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }),
+    makeVerticalVariant: makeVerticalVariantSnippet('Montage "v1" vertical', 1080, 1920),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

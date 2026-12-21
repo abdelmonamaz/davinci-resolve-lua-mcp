@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 48-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 49-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -72,12 +72,12 @@ Not negotiable without the user's say-so.
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
   `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts`,
   `src/serverBookends.ts`, `src/lua/fusionTemplate.ts`, `src/serverFusionTemplate.ts`,
-  `src/lua/endCard.ts` or `src/serverEndCard.ts` exceeds 300,
+  `src/lua/endCard.ts`, `src/serverEndCard.ts` or `src/lua/reframe.ts` exceeds 300,
   `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
   `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`
   exceeds 300 (current sizes as of
-  the 48-tool mark: 1392 / 1323 / 222 / 278 / 100 / 243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 /
-  1182 / 271 / 104 / 68 / 67). These are
+  the 49-tool mark: 1397 / 1360 / 222 / 278 / 100 / 243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 /
+  64 / 1182 / 271 / 104 / 68 / 67). These are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
   color-grading tools did: the
@@ -99,7 +99,11 @@ Not negotiable without the user's say-so.
   generic external-Fusion-comp importer unrelated to any other Phase 6 mechanism; `add_end_card`
   reuses `add_lower_third`'s title/compound-clip mechanism (and its now-exported `textExtrasLua`
   helper from `lua/titles.ts`) but didn't fit in `lua/titles.ts`'s remaining headroom, so it got its
-  own `src/lua/endCard.ts` + `src/serverEndCard.ts` + `tests/toolsEndCard.test.ts` triple too), never
+  own `src/lua/endCard.ts` + `src/serverEndCard.ts` + `tests/toolsEndCard.test.ts` triple too;
+  `make_vertical_variant` is a new domain too (duplicates and resizes a whole timeline, unrelated to
+  any title/overlay mechanism) but its registration fit `server.ts`'s own remaining headroom, so only
+  its Lua snippet got a dedicated file, `src/lua/reframe.ts`, with no matching `server*.ts`/test-file
+  split), never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
   `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
@@ -238,7 +242,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 48 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 49 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

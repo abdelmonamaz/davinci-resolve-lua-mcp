@@ -1,4 +1,4 @@
-// The 48 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
+// The 49 tools through an in-memory MCP client: metadata, result shapes, error mapping and the
 // Lua each tool sends (captured by a recording Bridge stub), plus a few end-to-end cases through
 // the real BridgeClient and the fake bridge.
 import { test } from 'node:test';
@@ -13,7 +13,7 @@ import { BRIDGE_TAG, startFakeBridge } from './helpers/fakeBridge.js';
 import { makeTempDirs } from './helpers/tmp.js';
 import { BridgeError, rig, StubBridge, structured, text } from './helpers/rig.js';
 
-test('tools/list: exactly the 48 tools, each with title, hints and openWorldHint false; instructions present', async () => {
+test('tools/list: exactly the 49 tools, each with title, hints and openWorldHint false; instructions present', async () => {
   const r = await rig();
   try {
     const { tools } = await r.client.listTools();
@@ -61,6 +61,7 @@ test('tools/list: exactly the 48 tools, each with title, hints and openWorldHint
       'apply_look',
       'copy_grade',
       'manage_grade_versions',
+      'make_vertical_variant',
     ]) {
       assert.equal(byName[n]?.readOnlyHint, false, `${n} write`);
       assert.equal(byName[n]?.destructiveHint, false, `${n} not destructive`);

@@ -65,6 +65,7 @@ check_cap "$D/lua/fusionTemplate.ts" 300
 check_cap "$D/serverFusionTemplate.ts" 300
 check_cap "$D/lua/endCard.ts" 300
 check_cap "$D/serverEndCard.ts" 300
+check_cap "$D/lua/reframe.ts" 300
 check_cap "$R/tests/tools.test.ts" 1300
 check_cap "$R/tests/toolsTitles.test.ts" 400
 check_cap "$R/tests/toolsBookends.test.ts" 300

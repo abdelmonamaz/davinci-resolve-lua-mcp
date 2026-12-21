@@ -980,3 +980,67 @@ livrés (`add_title`, `add_logo`, `add_lower_third`, `add_intro_outro`, `apply_f
 seulement si une édition Studio ou une version future de Resolve change l'un des deux constats
 ci-dessus. Toute timeline/clip jetable créé pendant ces mesures a été nettoyé du vrai projet après
 chaque sonde (`RLB_probe_*`/`RLB_probe_kf*`), confirmé par `list_timelines`/`list_media_pool_clips`.
+
+## Phase 4 (make_vertical_variant) — `SmartReframe()` mesuré, refus net sur cette édition Free
+
+Dernier outil restant de la Phase 4. Le plan prévoyait : « Duplique la timeline, passe en 9:16 et
+applique le `Pan` par clip calculé par `[B] reframe_plan` » — une dépendance dure envers le futur
+côté Python. Le `.pyi` révèle `TimelineItem:SmartReframe()` (suivi du sujet, recadrage natif Resolve)
+et `Project:GetSmartReframeStatus()` (même forme asynchrone que `render_current_timeline`/
+`get_render_status`), ainsi qu'une clé `TimelineSettings` déjà documentée mais jamais utilisée par cet
+outil, `timelineInputResMismatchBehavior` (le `.pyi` exige de la positionner à `"scaleToCrop"` avant
+d'appeler `SmartReframe()`). Ni l'un ni l'autre n'était anticipé par le plan ni par la mémoire du
+projet, qui qualifiait `make_vertical_variant` de « bloqué sur `[B]` » — ce qui s'est révélé
+prématuré : ces trois éléments sont purs côté Resolve/Lua (« [A] »), sans dépendance Python.
+
+**Mesuré en direct sur `"New Project 1"`** : `item:SmartReframe()`, appelé après avoir positionné
+`timelineInputResMismatchBehavior = "scaleToCrop"` sur une timeline jetable redimensionnée en
+1080x1920, **renvoie `false` de façon nette et constante** — jamais une erreur Lua (`pcall` toujours
+`ok`), mais un refus explicite, exactement comme `TimelineItem:AddTransition` (Phase 6 ci-dessus).
+Testé sur deux types de clip différents (un item issu d'une timeline imbriquée en Media Pool, et une
+image fixe `icon.png`) : dans les deux cas, `Project:GetSmartReframeStatus().JobStatus` reste
+`"Inactive"` (aucun job ne démarre jamais) et les propriétés Transform de l'item (`Pan`/`Tilt`/
+`ZoomX`/`ZoomY`) restent strictement à leurs valeurs par défaut après l'appel. `resolve:IsStudio()`
+confirme que cette installation est bien l'édition Free — cohérent avec un verrouillage Studio de
+cette fonctionnalité IA (comme Magic Mask, Speed Warp, etc., connues pour être Studio-only), bien
+qu'aucune mention explicite de ce verrouillage ne figure dans le `.pyi`/`CHANGELOG.md`. Contrairement
+à `add_fusion_transition`, une seule mesure a suffi ici car le signal (refus booléen net, constant
+sur deux contenus très différents) est sans ambiguïté — pas besoin du test par rendu pixel qu'avait
+demandé la Phase 6.
+
+L'outil n'appelle donc jamais `SmartReframe()`. Il construit uniquement la partie non destructive déjà
+voulue par le plan (« Duplique la timeline ») avec des mécanismes déjà mesurés ailleurs :
+`Timeline:DuplicateTimeline` (déjà mesuré par `duplicate_timeline`), `Timeline:SetSettings` vers la
+résolution verticale cible avec `timelineInputResMismatchBehavior="scaleToCrop"` (même appel que
+`set_timeline_format`/`set_cinematic_crop`), puis `Scaling=Crop` (déjà mesuré par
+`set_cinematic_crop`) sur chaque item vidéo du DUPLICATA pour un recadrage centré par défaut.
+**Mesuré en direct** : `DuplicateTimeline` attribue à chaque item un `unique_id` entièrement nouveau,
+jamais celui de la timeline source — donc l'outil rapporte chaque item placé (`track_index`,
+`unique_id`, nom, bornes) pour que l'appelant affine ensuite le cadrage de n'importe quel clip avec
+l'outil déjà existant `set_clip_properties` (`Pan`/`Tilt`/`ZoomX`/`ZoomY` par `unique_id`) — à la main,
+ou depuis un futur calcul de recadrage, sans que cet outil n'invente une deuxième API de transform
+redondante.
+
+**Vrai bug trouvé uniquement par le smoke test en direct, jamais par les tests unitaires** (qui ne
+font que vérifier le Lua généré par regex, jamais son exécution) : `DuplicateTimeline` peut rendre le
+duplicata courant (même comportement `became_current` déjà documenté par `duplicate_timeline`) — sans
+restauration explicite, la timeline courante de l'appelant changeait silencieusement sous ses pieds,
+ce qui a fait échouer en cascade la vérification suivante (`bridge-smoke` n'était plus courante) et
+l'étape `delete_timeline_items` du smoke juste après (elle cherchait des items sur une timeline qui
+n'était plus courante). Corrigé en restaurant explicitement la timeline source comme courante avant
+chaque retour de l'outil (`project:SetCurrentTimeline(tl)`), succès ou échec.
+
+Nouveau domaine dès le départ, mais sans split complet comme les autres : `server.ts` avait encore de
+la marge sous son propre plafond, donc seul le snippet Lua a reçu son propre fichier,
+`src/lua/reframe.ts`, sans `server*.ts`/fichier de test dédiés.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `make_vertical_variant` refuse sans confirm ;
+avec confirm, duplique `bridge-smoke` (qui porte à ce moment un mélange réaliste de contenu : item
+recadré, overlay, titre, logo, lower third, end card, et un générateur Solid Color) en
+`bridge-smoke-vertical` à 1080x1920 ; 5 items recadrés avec succès, 2 échoués — les 2 échecs
+correspondent au générateur Solid Color et à un autre item incompatible avec `SetProperties`,
+cohérent avec la limite déjà mesurée par `set_cinematic_crop` (« un item générateur refuse
+silencieusement cet appel ») ; `bridge-smoke` reste la timeline courante après l'appel (bug ci-dessus
+corrigé) ; le duplicata est nettoyé en fin de run comme les autres timelines jetables. 49 outils ;
+suite Node à 124 tests passés, 5 ignorés ; gate de bundle à 49 outils ; smoke complet : 93 checks,
+0 échec.
