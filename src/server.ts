@@ -1004,7 +1004,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: 'Set timeline item properties',
       description:
-        `Sets one or more Transform, Crop, Opacity/CompositeEnabled/CompositeMode/Scaling properties of a timeline item (TimelineItem:SetProperties), found by unique_id (from get_timeline_items) across every video, audio and subtitle track, and returns the properties before and after. Only this measured-working subset is exposed; audio, lens correction and retiming keys are not covered. Does not work on generator items. Not gated by confirm: every value is reported back and reversible by calling again. composite_mode accepts: ${Object.keys(COMPOSITE_MODES).join(', ')}. scaling accepts: ${Object.keys(SCALE_MODES).join(', ')}.`,
+        `Sets one or more Transform, Crop, Opacity/CompositeEnabled/CompositeMode/Scaling or AudioVolumeEnabled/AudioVolume properties of a timeline item (TimelineItem:SetProperties), found by unique_id (from get_timeline_items) across every video, audio and subtitle track, and returns the properties before and after. Only this measured-working subset is exposed; audio_volume_enabled/audio_volume are the only audio keys covered, and only apply to an audio-track item (SetProperties returns false for them on a video-track item); pan/pitch and lens correction/retiming keys are not covered. Does not work on generator items. Not gated by confirm: every value is reported back and reversible by calling again. composite_mode accepts: ${Object.keys(COMPOSITE_MODES).join(', ')}. scaling accepts: ${Object.keys(SCALE_MODES).join(', ')}.`,
       inputSchema: z.object({
         unique_id: z.string().min(1).max(200).describe('TimelineItem unique_id to change, from get_timeline_items.'),
         transform_enabled: z.boolean().optional().describe('Enable/disable the Transform filter section.'),
@@ -1029,6 +1029,8 @@ export function createServer(deps: ServerDeps): McpServer {
         composite_mode: z.enum(Object.keys(COMPOSITE_MODES) as [CompositeModeName, ...CompositeModeName[]]).optional().describe('Blend mode (resolve.COMPOSITE_* constant, measured).'),
         opacity: z.number().optional().describe('0.0 to 100.0.'),
         scaling: z.enum(Object.keys(SCALE_MODES) as [ScalingModeName, ...ScalingModeName[]]).optional().describe('How the clip fills a frame that does not match its source (resolve.SCALE_* constant, measured).'),
+        audio_volume_enabled: z.boolean().optional().describe('Enable/disable the Audio Volume filter. Only applies to an audio-track item; SetProperties returns false for this key on a video-track item.'),
+        audio_volume: z.number().min(-100).max(30).optional().describe('Audio volume in dB, -100.0 to 30.0. Only applies to an audio-track item.'),
       }),
       outputSchema: z.looseObject({
         timeline: z.string(),
@@ -1065,6 +1067,8 @@ export function createServer(deps: ServerDeps): McpServer {
         if (rest.composite_mode !== undefined) properties.compositeMode = COMPOSITE_MODES[rest.composite_mode];
         if (rest.opacity !== undefined) properties.opacity = rest.opacity;
         if (rest.scaling !== undefined) properties.scaling = SCALE_MODES[rest.scaling];
+        if (rest.audio_volume_enabled !== undefined) properties.audioVolumeEnabled = rest.audio_volume_enabled;
+        if (rest.audio_volume !== undefined) properties.audioVolume = rest.audio_volume;
         if (Object.keys(properties).length === 0) return fail('at least one property must be given');
         const r = await runSnippet(setClipPropertiesSnippet(unique_id, properties));
         return 'result' in r ? r.result : ok(r.data);

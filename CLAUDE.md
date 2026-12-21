@@ -86,11 +86,17 @@ Not negotiable without the user's say-so.
   list_render_presets/render_for_platform/render_review and apply_default_look (the
   default_look->file dispatcher), on top of the 49-tool mark's
   import_timeline_file .otioz fallback and the brand.json wiring into
-  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1313 / 1428 /
+  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1321 / 1432 /
   222 / 367 / 100 /
   243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 158 / 148 / 69 / 77 / 62 / 62 /
-  124 / 115 / 1216 / 399 / 104 / 68 / 88 /
-  130 / 124 / 81 / 85 / 73 / 98 / 102). These
+  124 / 115 / 1238 / 399 / 104 / 68 / 88 /
+  130 / 124 / 81 / 85 / 73 / 98 / 102). set_clip_properties's AudioVolumeEnabled/AudioVolume
+  (added for set_audio_levels, the last Phase 7/11 punch-list item: the plan called it a new
+  tool, but it is exactly one more TimelineItemProperties key pair on the same
+  TimelineItem:SetProperties call every other property already goes through, so it became two
+  new fields on the existing tool and ClipPropertyInput instead of a 56th tool) needed no new
+  file either, for the same reason apply_default_look did not: lua.ts and server.ts both had
+  headroom under their own caps. These
   are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5

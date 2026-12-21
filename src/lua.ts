@@ -918,9 +918,13 @@ export type KeyframeModeName = keyof typeof KEYFRAME_MODES;
  * set_clip_properties input, in the TS-side camelCase this file uses internally (the tool's own
  * input is snake_case; server.ts maps one to the other). Limited to the subset of
  * TimelineItemProperties (.pyi line 1348) measured live (docs/api-inventory.md, Phase 4): Transform,
- * Crop, Opacity/CompositeEnabled/CompositeMode/Scaling on a media-backed item. The Audio, Pitch/Yaw,
- * LensCorrection, Retime and DynamicZoom properties are either unmeasured or (for Audio) did not
- * apply to the video-track item tested, so none of those are exposed here.
+ * Crop, Opacity/CompositeEnabled/CompositeMode/Scaling on a media-backed item, plus
+ * AudioVolumeEnabled/AudioVolume (added for set_audio_levels, Phase 7/11 punch list; per the .pyi,
+ * AudioVolume is -100.0 to 30.0 dB). The Pan, Pitch, LensCorrection, Retime, DynamicZoom and the
+ * other Audio* keys (AudioPan, AudioPitch*, AudioVoiceIsolation*, AudioDialogueLeveler*) remain
+ * unmeasured and are not exposed here. AudioVolume/AudioVolumeEnabled only apply to an audio-track
+ * item; SetProperties returns false (never throws) for either key on a video-track item, which
+ * set_clip_properties' existing generic failure handling already surfaces.
  */
 export interface ClipPropertyInput {
   transformEnabled?: boolean;
@@ -945,6 +949,8 @@ export interface ClipPropertyInput {
   compositeMode?: number;
   opacity?: number;
   scaling?: number;
+  audioVolumeEnabled?: boolean;
+  audioVolume?: number;
 }
 
 /** ClipPropertyInput key -> the TimelineItemProperties key Resolve expects. */
@@ -971,6 +977,8 @@ const CLIP_PROPERTY_KEYS: Record<keyof ClipPropertyInput, string> = {
   compositeMode: 'CompositeMode',
   opacity: 'Opacity',
   scaling: 'Scaling',
+  audioVolumeEnabled: 'AudioVolumeEnabled',
+  audioVolume: 'AudioVolume',
 };
 
 /** `{ ZoomX = 50.0, CroppingEnabled = true, ... }` for every defined key of `properties`. */

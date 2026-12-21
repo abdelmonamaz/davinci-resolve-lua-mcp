@@ -605,6 +605,28 @@ test('set_clip_properties requires at least one property, maps snake_case to Res
   }
 });
 
+test('set_clip_properties maps audio_volume/audio_volume_enabled to AudioVolume/AudioVolumeEnabled and surfaces a video-track refusal', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: true, timeline: 'TL', unique_id: 'a1', name: 'music.wav', before: { AudioVolume: 0 }, after: { AudioVolume: -6, AudioVolumeEnabled: true } } },
+    { result: { ok: false, error: 'SetProperties returned false: the item may not support one of the requested properties (e.g. a generator item has no Transform/Crop properties on this build)', unique_id: 'v1', before: {} } },
+  );
+  const r = await rig(stub);
+  try {
+    const ok = structured(
+      await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'a1', audio_volume_enabled: true, audio_volume: -6 } }),
+    );
+    assert.deepEqual(ok['after'], { AudioVolume: -6, AudioVolumeEnabled: true });
+    assert.match(stub.lastCode(), /AudioVolumeEnabled = true/);
+    assert.match(stub.lastCode(), /AudioVolume = -6/);
+
+    const refused = await r.client.callTool({ name: 'set_clip_properties', arguments: { unique_id: 'v1', audio_volume: -6 } });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /SetProperties returned false/);
+  } finally {
+    await r.close();
+  }
+});
+
 test('set_clip_color sends colour or ClearClipColor, surfaces missing ids and reports per-item changed/failed', async () => {
   const stub = new StubBridge().reply(
     { result: { ok: false, error: 'timeline item(s) not found by unique_id: nope', missing: ['nope'] } },
