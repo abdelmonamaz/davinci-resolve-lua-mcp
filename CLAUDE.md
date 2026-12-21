@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 15-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 49-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -67,12 +67,64 @@ Not negotiable without the user's say-so.
   and stays one dependency-free file under 630 lines (raised from 600 in 0.4.0 for the
   ImportTimelineFromFile request reader; it is a self-imposed discipline for auditability, not a
   Resolve limit, so it moves again if a future fix needs more room).
+- The same discipline applies to the files that grow with every new tool: `tests/check_server.sh`
+  fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, `src/lua/color.ts`
+  exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
+  `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts`,
+  `src/serverBookends.ts`, `src/lua/fusionTemplate.ts`, `src/serverFusionTemplate.ts`,
+  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts` or `src/otioBundle.ts` exceeds
+  300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
+  `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`/
+  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`
+  exceeds 300 (current sizes as of
+  the 49-tool mark plus the import_timeline_file .otioz fallback: 1397 / 1388 / 222 / 278 / 100 /
+  243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 / 74 / 203 / 1183 / 271 / 104 / 68 / 67 / 130 /
+  124). These are
+  navigability caps, not a
+  language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
+  color-grading tools did: the
+  Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported so every other
+  caller still imports from that one file; the tool registrations into `src/serverColor.ts`'s
+  `registerColorTools(server, deps)`, called once from `createServer`; the shared
+  `ok`/`fail`/`asList`/`anyRecord`/... helpers both need into `src/serverSupport.ts`, so `server.ts`
+  and `serverColor.ts` both import them with no circular dependency between the two
+  tool-registration files; Phase 6 followed the same pattern from the start, `src/lua/titles.ts` +
+  `src/serverTitles.ts` + `tests/toolsTitles.test.ts`, and also pulled the test rig
+  (`StubBridge`/`rig()`/`structured()`/`text()`, until then duplicated inside `tests/tools.test.ts`)
+  out into `tests/helpers/rig.ts` so a new tool's test file is not forced to redefine it; adding
+  `add_lower_third` later pushed `lua/titles.ts` back over its own cap, so `addLogoSnippet` was split
+  out again into `src/lua/logo.ts`, re-exported through `lua.ts` the same way; `add_intro_outro` was
+  a new domain from the start — whole-timeline ripple-shifting, unrelated to titles/logo — so it got
+  its own `src/lua/bookends.ts` + `src/serverBookends.ts` + `tests/toolsBookends.test.ts` triple
+  straight away; `apply_fusion_template` likewise got its own `src/lua/fusionTemplate.ts` +
+  `src/serverFusionTemplate.ts` + `tests/toolsFusionTemplate.test.ts` triple from the start, being a
+  generic external-Fusion-comp importer unrelated to any other Phase 6 mechanism; `add_end_card`
+  reuses `add_lower_third`'s title/compound-clip mechanism (and its now-exported `textExtrasLua`
+  helper from `lua/titles.ts`) but didn't fit in `lua/titles.ts`'s remaining headroom, so it got its
+  own `src/lua/endCard.ts` + `src/serverEndCard.ts` + `tests/toolsEndCard.test.ts` triple too;
+  `make_vertical_variant` is a new domain too (duplicates and resizes a whole timeline, unrelated to
+  any title/overlay mechanism) but its registration fit `server.ts`'s own remaining headroom, so only
+  its Lua snippet got a dedicated file, `src/lua/reframe.ts`, with no matching `server*.ts`/test-file
+  split; `import_timeline_file`'s automatic .otioz fallback (added after measuring that
+  `ImportTimelineFromFile` can return nil for a plain .otio depending only on its directory, see
+  "Resolve: measured facts") carries no Lua snippet at all — it is pure TypeScript (parsing OTIO
+  JSON, building a ZIP) unrelated to any existing file's domain, so it got its own
+  `src/otioBundle.ts`, with its orchestration a direct addition to `import_timeline_file`'s own
+  handler in `server.ts` (small enough to fit that file's remaining headroom) and its tests split
+  the usual two ways, `tests/otioBundle.test.ts` for the bundle-building logic in isolation and
+  `tests/toolsOtioFallback.test.ts` for the retry/cleanup orchestration through the stub bridge),
+  never
+  to just raise the number. `tests/check_server.sh`'s grep gates
+  (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
+  `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
 - Responses are capped and list tools paginate (`offset` + `limit`): every save re-exports the
   `RLB_channel` timeline to disk.
-- Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; `run_lua` and
-  `delete_markers` `destructiveHint`; all `openWorldHint: false`). Descriptions describe; cross-tool
-  guidance lives in the server `instructions` string. Handlers never throw: every failure is an
-  `isError` result that names the next step.
+- Every tool declares `title` and `annotations` (read-only tools `readOnlyHint`; a tool that removes
+  or overwrites existing content with no undo call — `run_lua`, `delete_markers`,
+  `delete_timeline_items`, `trim_timeline_item`, `reset_grades` — `destructiveHint`; all
+  `openWorldHint: false`). Descriptions describe; cross-tool guidance lives in the server
+  `instructions` string. Handlers never throw: every failure is an `isError` result that names the
+  next step.
 - Every string embedded in a Lua chunk goes through `luaString()` in `src/lua.ts`. Inputs are
   untrusted: zod enums, bounded ints, a `limit` on list tools. `src/` never spawns a process (the grep
   gate covers `src/` only; scripts and tests may spawn).
@@ -200,7 +252,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 15 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 49 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing
@@ -382,6 +434,7 @@ From Blackmagic's shipped README unless marked otherwise.
 | `loadfile` (and `dofile`/`io`/`require`/`package`/`debug`) | **measured nil** on the same build, in both the Console and the Scripts-menu host (the macOS "Working" list two sections up does not hold here) — a second, independent regression from `SavePrefs`. `load`/`loadstring`/`setfenv`/`getfenv` are still functions; this is why the request reader is `MediaPool:ImportTimelineFromFile` + `load()` on the extracted text, not `loadfile`, on Windows |
 | `Timeline:Export(path, resolve.EXPORT_OTIO, resolve.EXPORT_NONE)` | **measured working**: writes a real, parseable JSON file at the given path on the same build where `SavePrefs` is nil; the marker lives at `tracks.markers[]` (the Stack level), not inside a child track's own `markers[]` |
 | `MediaPool:ImportTimelineFromFile(path, {importSourceClips=false, setProjectSettings=false})` | **measured working**, including on a minimal OTIO document this project hand-writes (not one Resolve itself exported) with no clips: ~250 ms per call, makes the imported timeline current (restored by the caller afterwards), and `GetMarkers()` on the result round-trips a marker's `Note` byte for byte; `MediaPool:DeleteTimelines({tl})` cleans it up afterwards |
+| `MediaPool:ImportTimelineFromFile` on a plain single-file `.otio` | **measured directory-dependent, not content-dependent**, on Resolve Free 21.2.2.9: the same byte-identical file reliably returns nil from some directories and reliably succeeds from others, with no pattern found in directory age, depth, ACLs or naming (ruled out: a one-time race on a freshly created directory — fails on its very first-ever query and a multi-minute wait does not clear it; a negative cache from a prior failure — a never-before-tried directory can still fail on its first attempt; retrying the identical call — three immediate retries all fail identically; `bmd.fileexists` sees every path fine regardless, so it is this call's own internal logic, not basic file visibility). A self-contained `.otioz` zip bundle (the format OpenTimelineIO's own `otioz` adapter produces: `version.txt` + `content.otio` + `media/<name>` per clip, `target_url` rewritten to the bare relative `media/<name>` path, no `file:` scheme) reliably imports regardless of directory in every case tried — but only when every referenced media file is actually embedded in the zip; a hand-built bundle with `media_policy=AllMissing` (no media copied, ~1 KB) or with the real media left at its external absolute path (zip has no `media/` payload) both also return nil, so the embedding itself, not just the zip container, is load-bearing. `import_timeline_file` now retries automatically through this bundle on exactly this failure for a plain `.otio` input (`src/otioBundle.ts`); not yet tried for `.fcpxml`, which has no otio-plugins adapter installed in this project's own tooling to build a comparable bundle for testing |
 | `Fusion.prefs` | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Profiles\Default\Fusion.prefs` (forum-sourced, consistent with the `Support\Fusion` layout); still exists, still used by `claude_diag.lua`'s own self-test, no longer the server's channel; documented, not measured |
 | Scripting docs | `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting`; documented, not measured |
 | `fuscript` | `C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe` (unused by the tooling); documented, not measured |
