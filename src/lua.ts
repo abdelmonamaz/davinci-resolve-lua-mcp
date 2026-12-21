@@ -27,9 +27,9 @@ import {
   manageGradeVersionsSnippet,
   resetGradesSnippet,
 } from './lua/color.js';
-// Phase 6 (Fusion titles): same split-by-domain pattern, from the start this time.
-export { addTitleSnippet } from './lua/titles.js';
-import { addTitleSnippet } from './lua/titles.js';
+// Phase 6 (Fusion titles, logo placement): same split-by-domain pattern, from the start this time.
+export { addLogoSnippet, addTitleSnippet, type LogoCorner } from './lua/titles.js';
+import { addLogoSnippet, addTitleSnippet } from './lua/titles.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1336,6 +1336,8 @@ export function allSnippetSamples(): Record<string, string> {
     resetGrades: resetGradesSnippet(['id "1"', 'id2']),
     addTitle: addTitleSnippet('Text+', 'titre "accroche"\n', '01:00:00:00', { durationSeconds: 3, font: 'Arial Bold', color: { r: 1, g: 0.9, b: 0.1 }, size: 0.08 }),
     addTitleScroll: addTitleSnippet('Scroll', 'générique]]\nfin', '01:02:10:05'),
+    addLogo: addLogoSnippet('id "logo"\n', 3, 'bottom-right', 4, 10, 80),
+    addLogoFullRange: addLogoSnippet('id2', 1, 'center', 0, 20, 100, { startFrame: 90000, durationFrames: 500 }),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

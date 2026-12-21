@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 43-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 44-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -71,8 +71,8 @@ Not negotiable without the user's say-so.
   fails when `src/lua.ts` exceeds 1400 lines, `src/server.ts` exceeds 1500, `src/lua/color.ts`
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
   `src/lua/titles.ts` or `src/serverTitles.ts` exceeds 300, `tests/tools.test.ts` exceeds 1300, or
-  `tests/toolsTitles.test.ts` exceeds 400 (current sizes as of the 43-tool mark: 1370 / 1302 / 222 /
-  278 / 100 / 97 / 56 / 1182 / 96). These are navigability caps, not a language or tooling limit:
+  `tests/toolsTitles.test.ts` exceeds 400 (current sizes as of the 44-tool mark: 1372 / 1305 / 222 /
+  278 / 100 / 216 / 105 / 1182 / 185). These are navigability caps, not a language or tooling limit:
   hitting one is a prompt to split the file by domain (as the Phase 5 color-grading tools did: the
   Lua snippets into `src/lua/color.ts`, imported back into `lua.ts` and re-exported so every other
   caller still imports from that one file; the tool registrations into `src/serverColor.ts`'s
@@ -221,7 +221,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 43 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 44 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

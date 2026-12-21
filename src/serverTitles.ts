@@ -4,11 +4,13 @@
 // with the already-built guard()/runSnippet() closures.
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { addTitleSnippet } from './lua.js';
+import { addLogoSnippet, addTitleSnippet, type LogoCorner } from './lua.js';
 import type { Envelope } from './channel.js';
-import { fail, ok, type ToolResult } from './serverSupport.js';
+import { anyRecord, fail, ok, type ToolResult } from './serverSupport.js';
 
-export type TitleToolName = 'add_title';
+const LOGO_CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'] as const satisfies readonly LogoCorner[];
+
+export type TitleToolName = 'add_title' | 'add_logo';
 
 export interface TitleToolDeps {
   guard: (tool: TitleToolName, fn: () => Promise<ToolResult>) => Promise<ToolResult>;
@@ -50,6 +52,53 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
       guard('add_title', async () => {
         if (!confirm) return fail('refused: inserting this title needs confirm=true (it ripple-inserts into video track 1 at timecode); ask the user, then call again');
         const r = await runSnippet(addTitleSnippet(style, text, timecode, { durationSeconds: duration_s, font, color, size }));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 44. add_logo --------------------------------------------------------------------------------
+  server.registerTool(
+    'add_logo',
+    {
+      title: 'Place a logo or watermark',
+      description:
+        'Places a Media Pool image (AppendToTimeline, like add_overlay) on a video track that must already exist, sized and positioned by corner/margin/width_pct, and forced to Scaling=Fit so the math holds. Measured: the placement math scales the image\'s FULL native canvas (not its visible content; Resolve does not know about transparent padding baked into a PNG), so a logo with a lot of built-in padding renders smaller than width_pct and corner/margin_pct suggest, measured to the asset\'s own edge. Pan is pixels right of centre, Tilt is pixels up from centre (the .pyi documents only the pixel-magnitude range, not the sign; this was confirmed by rendering a still and reading it back). Omitting start_frame/duration_frames spans the whole current timeline, and the SetStart/SetEnd that places it there overwrites everything already on that track (measured: this destroyed three unrelated test clips on the same track in testing) — safe only on an empty track; give an explicit range on any track with existing content. Requires confirm=true: it adds a visible, permanent clip, like add_overlay.',
+      inputSchema: z.object({
+        media_unique_id: z.string().min(1).max(200).describe('Media Pool item unique_id (an image), from import_media.'),
+        track_index: z.int().min(1).max(500).describe('1-based video track; must already exist (check get_timeline_items\' video_tracks count), never created here.'),
+        corner: z.enum(LOGO_CORNERS).default('bottom-right').describe('Where to anchor the image, measured from its own native canvas edge, not its visible content.'),
+        margin_pct: z.number().min(0).max(50).default(4).describe('Margin from the frame edge to the asset edge, as a percent of timeline width/height; ignored for "center".'),
+        width_pct: z.number().positive().max(100).default(10).describe('Target width of the asset\'s native canvas as a percent of the timeline width (not its visible content, see description).'),
+        opacity: z.number().min(0).max(100).default(100),
+        start_frame: z.int().min(0).max(1_000_000_000).optional().describe('Absolute timeline frame to start at; requires duration_frames too. Omit both for the whole current timeline.'),
+        duration_frames: z.int().min(1).max(1_000_000_000).optional().describe('Length in frames; requires start_frame too. Omit both for the whole current timeline.'),
+        confirm: z.boolean().default(false).describe('Must be true: this adds a visible, permanent clip to the timeline.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        track_index: z.number(),
+        unique_id: z.string(),
+        name: z.string(),
+        start: z.number(),
+        end: z.number(),
+        duration: z.number(),
+        zoom: z.number(),
+        pan: z.number(),
+        tilt: z.number(),
+        rendered_width: z.number(),
+        rendered_height: z.number(),
+        properties: anyRecord,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ media_unique_id, track_index, corner, margin_pct, width_pct, opacity, start_frame, duration_frames, confirm }) =>
+      guard('add_logo', async () => {
+        if (!confirm) return fail('refused: placing this logo needs confirm=true; ask the user, then call again');
+        if ((start_frame === undefined) !== (duration_frames === undefined)) {
+          return fail('start_frame and duration_frames must be given together, or both omitted for the whole current timeline');
+        }
+        const range = start_frame !== undefined && duration_frames !== undefined ? { startFrame: start_frame, durationFrames: duration_frames } : undefined;
+        const r = await runSnippet(addLogoSnippet(media_unique_id, track_index, corner, margin_pct, width_pct, opacity, range));
         return 'result' in r ? r.result : ok(r.data);
       }),
   );

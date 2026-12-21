@@ -583,7 +583,63 @@ mesures ci-dessus confirmées par ce run (74 vérifications passées, 0 échec).
 **Hors périmètre de cette implémentation, restant pour une session future** : les images clés
 Fusion (`BezierSpline`, pour des transitions animées — §Phase 6 du plan, `add_fusion_transition`)
 ne sont pas mesurées ; le positionnement à l'écran d'un titre via `Pan`/`Tilt`/`Center` du `TextPlus`
-n'est pas exposé ; `add_logo`, `add_lower_third`, `add_intro_outro`, `add_end_card` et
-`apply_fusion_template` restent à construire (`add_logo` est probablement direct, en réutilisant le
-mécanisme déjà mesuré d'`add_overlay`, puisqu'il passe par `AppendToTimeline` + `trackIndex`, pas
-par `InsertXIntoTimeline` — donc pas soumis à la même limitation « toujours piste 1 »).
+n'est pas exposé ; `add_lower_third`, `add_intro_outro`, `add_end_card` et `apply_fusion_template`
+restent à construire.
+
+## Phase 6 (add_logo) — placement d'un logo/filigrane
+
+`add_logo` réutilise le mécanisme déjà mesuré d'`add_overlay` (`MediaPool:AppendToTimeline` +
+`trackIndex`, puis `SetStart`/`SetEnd` pour le placer), donc pas soumis à la limitation « toujours
+piste 1 » d'`InsertFusionTitleIntoTimeline` : `track_index` doit déjà exister (jamais `AddTrack`,
+même raisonnement qu'`add_overlay`).
+
+Deux faits mesurés en direct (`.out/probe_tilt.mjs`, `.out/png_measure.mjs`, jetables/`.gitignore`,
+sur `"New Project 1"`), nécessaires pour le calcul de placement par coin/marge/largeur en %, puisque
+le `.pyi` ne documente que la plage en pixels de `Pan`/`Tilt`, jamais leur signe ni comment ils
+combinent avec `Scaling`/`ZoomX`/`ZoomY` et la résolution native d'un asset arbitraire :
+
+- **Convention de signe de `Pan`/`Tilt`** : mesurée visuellement, pas devinée — un PNG (`icon.png`
+  du dépôt, 512×512 RGBA) a été placé sur une timeline vide avec de grandes valeurs positives de
+  `Tilt` puis de `Pan`, chaque still exporté (`Timeline:ExportCurrentFrameAsStill`) a été **relu
+  avec l'outil Read (vision multimodale)** pour voir où l'image s'est déplacée. Confirmé : `Tilt`
+  positif déplace l'image vers le **haut**, `Pan` positif vers la **droite** (convention X-droite/
+  Y-haut standard, mais jamais énoncée dans le `.pyi`).
+- **Formule de rendu avec `Scaling=Fit` (constante mesurée `2` dans `SCALE_MODES`) + `ZoomX=ZoomY=zoom`
+  + `Pan=Tilt=0`** : mesurée au pixel près, pas estimée à l'œil — un décodeur PNG jetable
+  (`.out/png_measure.mjs`, `zlib.inflateSync` + un-filtrage manuel des scanlines 8 bits non
+  entrelacées, filtres 0 à 4 dont Paeth) a donné la bounding-box exacte du contenu visible (canal
+  alpha) de `icon.png` : 448×429 px à l'intérieur de son canevas natif 512×512 (l'asset a donc une
+  marge transparente intégrée). Rendu sur une timeline 1920×1080 à `zoom=1`, le contenu visible
+  mesure **exactement** 945×905 px, soit `448*(1080/512)` et `429*(1080/512)` au pixel près —
+  confirmant que c'est le **canevas natif complet** de l'asset (pas son contenu visible, que
+  Resolve ne connaît pas) qui est mis à l'échelle par
+  `fit_scale = min(timelineW/assetW, timelineH/assetH)` puis centré, `Pan`/`Tilt` déplaçant ce
+  centre. `add_logo` résout `zoom` pour que `width_pct` porte sur la largeur native de l'asset (pas
+  son contenu visible) ; un logo PNG avec beaucoup de marge transparente intégrée paraîtra donc plus
+  petit que `width_pct` ne le suggère, et `margin_pct` se mesure jusqu'au bord natif de l'asset, pas
+  jusqu'à son contenu visible, pour la même raison. Le placement par coin positionne le **centre**
+  du rendu à `timelineMoitié - margin - renduMoitié` de part et d'autre du centre de l'image.
+
+**Plage par défaut dangereuse, mesurée en direct** : quand `start_frame`/`duration_frames` sont
+omis, `add_logo` positionne l'item sur `tl:GetStartFrame()`..`tl:GetEndFrame()`, c'est-à-dire
+**toute la timeline courante** — `SetStart`/`SetEnd` étirant l'item sur cette plage **écrase tout ce
+qui existait déjà sur cette piste vidéo**, le même comportement que `trim_timeline_item` documente
+déjà (« extending past an adjacent item on the same track overwrites it »). Ceci a d'abord cassé le
+run `bridge-smoke` : un premier passage (sans `start_frame`/`duration_frames`) a fait disparaître les
+trois items déjà placés sur V1 (l'item ajouté en append, l'overlay et le titre) ; corrigé en donnant
+un `start_frame`/`duration_frames` explicite, loin du contenu existant, au smoke test — exactement
+comme `add_overlay` le fait déjà pour la même raison. La description de l'outil le dit explicitement :
+omettre les deux n'est sûr que sur une piste vide.
+
+**Garde confirm** : `add_logo` requiert `confirm=true`, comme `add_overlay` — il ajoute un clip
+visible et permanent, sans annulation.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `add_logo` refuse sans confirm, puis place
+`icon.png` en bas à droite (`corner="bottom-right"`, `margin_pct=4`, `width_pct=10`, `opacity=80`)
+loin du contenu existant sur V1 ; mesuré : `zoom≈0.185`, `pan≈524.8` (positif, donc à droite — cohérent
+avec la convention mesurée ci-dessus), `tilt≈-254.3` (négatif, donc vers le bas), rendu 128×128 px —
+toutes les mesures ci-dessus confirmées par ce run (75 vérifications passées, 0 échec).
+
+**Hors périmètre, restant pour une session future** : `add_lower_third`, `add_intro_outro`,
+`add_end_card` (conventions d'assets de marque à définir) et `apply_fusion_template`/
+`add_fusion_transition` (nécessite le scripting de `BezierSpline`, non mesuré) restent à construire.

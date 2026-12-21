@@ -71,6 +71,95 @@ test('add_title maps style "Scroll" and sends font/colour/size and a duration_s 
   }
 });
 
+test('add_logo refuses without confirm, requires start_frame/duration_frames together, and sends AppendToTimeline/Scaling=Fit with the requested placement', async () => {
+  const stub = new StubBridge().reply({
+    result: {
+      ok: true,
+      timeline: 'TL',
+      track_index: 3,
+      unique_id: 'logo1',
+      name: 'icon.png',
+      start: 90000,
+      end: 90500,
+      duration: 500,
+      zoom: 1,
+      pan: 100,
+      tilt: -50,
+      rendered_width: 200,
+      rendered_height: 192,
+      properties: {},
+    },
+  });
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({
+      name: 'add_logo',
+      arguments: { media_unique_id: 'id "logo"', track_index: 3 },
+    });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const mismatched = await r.client.callTool({
+      name: 'add_logo',
+      arguments: { media_unique_id: 'id1', track_index: 1, start_frame: 90000, confirm: true },
+    });
+    assert.equal(mismatched.isError, true);
+    assert.match(text(mismatched), /together/);
+    assert.equal(stub.calls.length, 0, 'the both-or-neither check never reaches the bridge either');
+
+    const result = structured(
+      await r.client.callTool({
+        name: 'add_logo',
+        arguments: {
+          media_unique_id: 'id "logo"',
+          track_index: 3,
+          corner: 'bottom-right',
+          margin_pct: 4,
+          width_pct: 10,
+          opacity: 80,
+          start_frame: 90000,
+          duration_frames: 500,
+          confirm: true,
+        },
+      }),
+    );
+    assert.equal(result['unique_id'], 'logo1');
+    assert.equal(result['track_index'], 3);
+    const code = stub.lastCode();
+    assert.match(code, /local track_index = 3/);
+    assert.match(code, /wanted_id = "id \\"logo\\""/);
+    assert.match(code, /res:match\("\^\(%d\+\)x\(%d\+\)\$"\)/);
+    assert.match(code, /target_render_w = 10 \/ 100 \* timeline_w/);
+    assert.match(code, /margin_x = 4 \/ 100 \* timeline_w/);
+    assert.match(code, /local corner = "bottom-right"/);
+    assert.match(code, /local range_start, range_end = 90000, 90500/);
+    assert.match(code, /Scaling = 2, ZoomX = zoom, ZoomY = zoom/);
+    assert.match(code, /Opacity = 80/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('add_logo defaults to the whole current timeline when start_frame/duration_frames are omitted, and surfaces a missing-track refusal as isError', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'video track 2 does not exist: the timeline has 1 video track(s); add one in Resolve first', track_count: 1 } },
+  );
+  const r = await rig(stub);
+  try {
+    const noTrack = await r.client.callTool({
+      name: 'add_logo',
+      arguments: { media_unique_id: 'id1', track_index: 2, confirm: true },
+    });
+    assert.equal(noTrack.isError, true);
+    assert.match(text(noTrack), /video track 2 does not exist/);
+    const code = stub.lastCode();
+    assert.match(code, /local range_start, range_end = tl:GetStartFrame\(\), tl:GetEndFrame\(\)/);
+  } finally {
+    await r.close();
+  }
+});
+
 test('add_title surfaces a timecode out of range, a locked track-1 nil, and a missing TextPlus tool as isError', async () => {
   const stub = new StubBridge().reply(
     { result: { ok: false, error: "SetCurrentTimecode returned false: timecode is out of the timeline's range or malformed", start_timecode: '01:00:00:00' } },

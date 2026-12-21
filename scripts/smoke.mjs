@@ -55,7 +55,7 @@ const TOOL_NAMES = [
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
   'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
-  'add_title',
+  'add_title', 'add_logo',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -269,7 +269,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 43 tools', async () => {
+  await check('tools/list has the 44 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -914,14 +914,40 @@ return tl:GetStartTimecode()`);
         return `inserted at ${startTc}, unique_id ${r.data.unique_id}, duration ${r.data.duration}`;
       });
 
-      await check('delete_timeline_items refuses without confirm, then removes the trimmed item, the overlay and the title from V1', async () => {
-        const ids = [appendedItemId, overlayItemId, titleItemId];
+      let logoItemId;
+      await check('add_logo refuses without confirm, then places icon.png bottom-right on V1 far past existing content', async () => {
+        const refused = await call('add_logo', { media_unique_id: st.importedClipId, track_index: 1, start_frame: 150000, duration_frames: 24 });
+        expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+        expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+        // Measured (docs/api-inventory.md, Phase 6): an explicit start_frame/duration_frames is used here
+        // rather than the "whole current timeline" default, which would stretch across and overwrite every
+        // other item already placed on V1 by the earlier checks (the same overwrite behaviour SetEnd/SetStart
+        // has everywhere else in this project, e.g. trim_timeline_item).
+        const r = await call('add_logo', {
+          media_unique_id: st.importedClipId,
+          track_index: 1,
+          corner: 'bottom-right',
+          margin_pct: 4,
+          width_pct: 10,
+          opacity: 80,
+          start_frame: 150000,
+          duration_frames: 24,
+          confirm: true,
+        });
+        expect(!r.isError, r.data.error ?? r.text);
+        expect(r.data.pan > 0 && r.data.tilt < 0, `pan/tilt for bottom-right: ${r.data.pan}, ${r.data.tilt}`);
+        logoItemId = r.data.unique_id;
+        return `placed unique_id ${r.data.unique_id}, zoom ${r.data.zoom}, pan ${r.data.pan}, tilt ${r.data.tilt}, rendered ${r.data.rendered_width}x${r.data.rendered_height}`;
+      });
+
+      await check('delete_timeline_items refuses without confirm, then removes the trimmed item, the overlay, the title and the logo from V1', async () => {
+        const ids = [appendedItemId, overlayItemId, titleItemId, logoItemId];
         const refused = await call('delete_timeline_items', { unique_ids: ids });
         expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
         expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
         const r = await call('delete_timeline_items', { unique_ids: ids, confirm: true });
         expect(!r.isError, r.data.error ?? r.text);
-        expect(r.data.deleted_count === 3, `deleted_count ${r.data.deleted_count}`);
+        expect(r.data.deleted_count === 4, `deleted_count ${r.data.deleted_count}`);
         return `removed ${JSON.stringify(r.data.deleted)}`;
       });
       await check('delete_timeline_items surfaces an unknown unique_id', async () => {
