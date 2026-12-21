@@ -1,7 +1,8 @@
 // Phase 10 (montage-kit) wiring: reads a local brand.json and resolves the small subset of
-// fields add_title/add_logo consume (title font/colour, logo placement). Pure TypeScript, no
-// Lua, unrelated to any existing file's domain, so it gets its own file per CLAUDE.md's
-// split-by-domain rule (the same reasoning otioBundle.ts already documents there).
+// fields the title/logo/color/crop tools consume (title font/colour, logo placement, the
+// technical LUT path, the default cinematic crop). Pure TypeScript, no Lua, unrelated to any
+// existing file's domain, so it gets its own file per CLAUDE.md's split-by-domain rule (the
+// same reasoning otioBundle.ts already documents there).
 //
 // Deliberately permissive: brand.json's shape is owned by media-lab-mcp's schemas/brand.py, a
 // separate repo this one does not depend on, and the plan (Phase 10/11) has other tools growing
@@ -42,9 +43,24 @@ export interface BrandTitleDefaults {
   color?: { r: number; g: number; b: number } | undefined;
 }
 
+export interface BrandColorDefaults {
+  /** brand.json's color.technical_lut, resolved against brand.json's own directory. */
+  technicalLutPath?: string | undefined;
+}
+
+export interface BrandCropDefaults {
+  /** brand.json's crop.default_ratio, e.g. "2.39"; a caller must still check it against its own
+   * allowed ratio set (brand.json's shape is not owned here, so this loader cannot enforce it). */
+  ratio?: string | undefined;
+  /** brand.json's crop.mode, e.g. "bars"/"native"; same caveat as ratio. */
+  mode?: string | undefined;
+}
+
 export interface BrandKitSubset {
   logo?: BrandLogoDefaults;
   title?: BrandTitleDefaults;
+  color?: BrandColorDefaults;
+  crop?: BrandCropDefaults;
 }
 
 export function hexToRgb01(hex: string): { r: number; g: number; b: number } | undefined {
@@ -106,6 +122,24 @@ export async function loadBrandKit(brandPath: string): Promise<BrandKitSubset | 
   const color = primary !== undefined ? hexToRgb01(primary) : undefined;
   if (font !== undefined || color !== undefined) {
     result.title = { font, color };
+  }
+
+  const colorConfig = root['color'];
+  if (typeof colorConfig === 'object' && colorConfig !== null) {
+    const technicalLut = str(colorConfig as Record<string, unknown>, 'technical_lut');
+    if (technicalLut !== undefined) {
+      result.color = { technicalLutPath: path.resolve(kitDir, technicalLut) };
+    }
+  }
+
+  const crop = root['crop'];
+  if (typeof crop === 'object' && crop !== null) {
+    const c = crop as Record<string, unknown>;
+    const ratio = str(c, 'default_ratio');
+    const mode = str(c, 'mode');
+    if (ratio !== undefined || mode !== undefined) {
+      result.crop = { ratio, mode };
+    }
   }
 
   return result;

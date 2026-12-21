@@ -8,6 +8,7 @@ import * as z from 'zod/v4';
 import type { Config } from './config.js';
 import { expandHome, isAsciiPath, TIMEOUT_MAX_S, TIMEOUT_MIN_S } from './config.js';
 import type { InstallResult } from './bridgeInstall.js';
+import { loadBrandKit, resolveBrandPath } from './brandKit.js';
 import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
 import { buildOtiozFallback, removeOtiozFallback } from './otioBundle.js';
@@ -1308,10 +1309,11 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: 'Apply a cinematic crop ratio',
       description:
-        "Narrows the current timeline to a cinematic ratio, computed from the timeline's own width. mode \"bars\" calls Timeline:SetOutputBlanking (letterbox bars at render/delivery; the API call and its read-back are measured, a rendered file's actual pixels were not inspected). mode \"native\" shrinks the timeline's own resolution (Timeline:SetSettings, like set_timeline_format) and sets every video-track item's Scaling to Crop (resolve.SCALE_CROP) so clips fill the narrower frame instead of letterboxing; items_failed lists any item that refused (e.g. a generator). Refuses with an error, no change made, when the ratio would not narrow the timeline. Adds or changes permanent, visible project state, so it refuses unless confirm is true.",
+        "Narrows the current timeline to a cinematic ratio, computed from the timeline's own width. mode \"bars\" calls Timeline:SetOutputBlanking (letterbox bars at render/delivery; the API call and its read-back are measured, a rendered file's actual pixels were not inspected). mode \"native\" shrinks the timeline's own resolution (Timeline:SetSettings, like set_timeline_format) and sets every video-track item's Scaling to Crop (resolve.SCALE_CROP) so clips fill the narrower frame instead of letterboxing; items_failed lists any item that refused (e.g. a generator). Refuses with an error, no change made, when the ratio would not narrow the timeline. brand_path, when given, reads a Phase 10 montage-kit brand.json and uses its crop.default_ratio/crop.mode as defaults for ratio/mode whenever those are omitted here (an explicit value takes precedence; a brand.json value outside this tool's own ratio/mode sets is ignored, not passed through). Adds or changes permanent, visible project state, so it refuses unless confirm is true.",
       inputSchema: z.object({
-        ratio: z.enum(['2.39', '2.35', '2.00', '1.85']).describe('Target cinematic aspect ratio.'),
-        mode: z.enum(['bars', 'native']).describe('"bars": letterbox via Timeline:SetOutputBlanking. "native": shrink the timeline resolution and crop-scale every video clip.'),
+        ratio: z.enum(['2.39', '2.35', '2.00', '1.85']).optional().describe('Target cinematic aspect ratio. Defaults to brand_path\'s crop.default_ratio when omitted and it is one of these four values.'),
+        mode: z.enum(['bars', 'native']).optional().describe('"bars": letterbox via Timeline:SetOutputBlanking. "native": shrink the timeline resolution and crop-scale every video clip. Defaults to brand_path\'s crop.mode when omitted and it is one of these two values.'),
+        brand_path: z.string().min(1).max(4000).optional().describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies ratio/mode defaults; see description.'),
         confirm: z.boolean().default(false).describe('Must be true: this changes permanent, visible project state.'),
       }),
       outputSchema: z.looseObject({
@@ -1330,12 +1332,30 @@ export function createServer(deps: ServerDeps): McpServer {
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ ratio, mode, confirm }) =>
+    async ({ ratio, mode, brand_path, confirm }) =>
       guard('set_cinematic_crop', async () => {
         if (!confirm) return fail('refused: changing the cinematic crop needs confirm=true; ask the user, then call again');
-        const r = await runSnippet(setCinematicCropSnippet(Number(ratio), mode));
+        let resolvedRatio = ratio;
+        let resolvedMode = mode;
+        if ((resolvedRatio === undefined || resolvedMode === undefined) && brand_path !== undefined) {
+          const absBrandPath = resolveBrandPath(brand_path, config);
+          if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+          const kit = await loadBrandKit(absBrandPath);
+          if ('error' in kit) return fail(kit.error);
+          const brandRatio = kit.crop?.ratio;
+          const brandMode = kit.crop?.mode;
+          if (resolvedRatio === undefined && (brandRatio === '2.39' || brandRatio === '2.35' || brandRatio === '2.00' || brandRatio === '1.85')) {
+            resolvedRatio = brandRatio;
+          }
+          if (resolvedMode === undefined && (brandMode === 'bars' || brandMode === 'native')) {
+            resolvedMode = brandMode;
+          }
+        }
+        if (resolvedRatio === undefined) return fail('ratio is required when brand_path is not given (or its crop.default_ratio is not one of "2.39"/"2.35"/"2.00"/"1.85")');
+        if (resolvedMode === undefined) return fail('mode is required when brand_path is not given (or its crop.mode is not "bars"/"native")');
+        const r = await runSnippet(setCinematicCropSnippet(Number(resolvedRatio), resolvedMode));
         if ('result' in r) return r.result;
-        if (mode === 'native') {
+        if (resolvedMode === 'native') {
           return ok({ ...r.data, items_updated: asList(r.data['items_updated']), items_failed: asList(r.data['items_failed']) });
         }
         return ok(r.data);

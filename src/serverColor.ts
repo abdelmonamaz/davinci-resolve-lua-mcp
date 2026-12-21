@@ -5,6 +5,7 @@
 import * as path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { loadBrandKit, resolveBrandPath } from './brandKit.js';
 import type { Config } from './config.js';
 import { expandHome } from './config.js';
 import {
@@ -95,11 +96,12 @@ export function registerColorTools(server: McpServer, deps: ColorToolDeps): void
     {
       title: 'Apply a LUT to a grading node',
       description:
-        "Sets a LUT on one grading node (Graph:SetLUT) for one or more timeline items, found by unique_id (from get_timeline_items) across every video, audio and subtitle track. node_index must be within the item's existing node count (GetNumNodes); an empty lut_path clears that node's LUT. Does not check whether a clip is N-Log, log or 10-bit before applying a technical LUT: judge compatibility yourself (e.g. from the file name list_luts returns). Not gated by confirm: a LUT overwrites the same node slot and is reversible by applying another (or an empty path). Reports per-item changed/failed lists rather than failing the whole batch on one bad id.",
+        "Sets a LUT on one grading node (Graph:SetLUT) for one or more timeline items, found by unique_id (from get_timeline_items) across every video, audio and subtitle track. node_index must be within the item's existing node count (GetNumNodes); an empty lut_path clears that node's LUT. Does not check whether a clip is N-Log, log or 10-bit before applying a technical LUT: judge compatibility yourself (e.g. from the file name list_luts returns). brand_path, when given, reads a Phase 10 montage-kit brand.json and uses its color.technical_lut as the default for lut_path when that is omitted (an explicit lut_path, including \"\" to clear the node, takes precedence); one of lut_path or a brand_path with a usable color.technical_lut is required. Not gated by confirm: a LUT overwrites the same node slot and is reversible by applying another (or an empty path). Reports per-item changed/failed lists rather than failing the whole batch on one bad id.",
       inputSchema: z.object({
         unique_ids: z.array(z.string().min(1).max(200)).min(1).max(200).describe('TimelineItem unique_id values to apply the LUT to, from get_timeline_items.'),
         node_index: z.int().min(1).describe('1-based grading node index; must not exceed the item\'s current node count.'),
-        lut_path: z.string().max(4000).describe('Absolute path to a .cube/.ilut/.olut/.dat file, from list_luts; "" clears the node\'s LUT. "~" is expanded.'),
+        lut_path: z.string().max(4000).optional().describe('Absolute path to a .cube/.ilut/.olut/.dat file, from list_luts; "" clears the node\'s LUT. "~" is expanded. Defaults to brand_path\'s color.technical_lut when omitted.'),
+        brand_path: z.string().min(1).max(4000).optional().describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies the lut_path default; see description.'),
       }),
       outputSchema: z.looseObject({
         timeline: z.string(),
@@ -110,9 +112,23 @@ export function registerColorTools(server: McpServer, deps: ColorToolDeps): void
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async ({ unique_ids, node_index, lut_path }) =>
+    async ({ unique_ids, node_index, lut_path, brand_path }) =>
       guard('apply_lut', async () => {
-        const path_ = lut_path.trim() === '' ? '' : expandHome(lut_path.trim(), config.home, config.platform);
+        let resolvedLutPath = lut_path;
+        if (resolvedLutPath === undefined && brand_path !== undefined) {
+          const absBrandPath = resolveBrandPath(brand_path, config);
+          if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+          const kit = await loadBrandKit(absBrandPath);
+          if ('error' in kit) return fail(kit.error);
+          resolvedLutPath = kit.color?.technicalLutPath;
+          if (resolvedLutPath === undefined) {
+            return fail(`brand.json at ${absBrandPath} has no usable color.technical_lut; pass lut_path explicitly instead`);
+          }
+        }
+        if (resolvedLutPath === undefined) {
+          return fail('lut_path is required when brand_path is not given (or does not resolve to a usable color.technical_lut)');
+        }
+        const path_ = resolvedLutPath.trim() === '' ? '' : expandHome(resolvedLutPath.trim(), config.home, config.platform);
         const r = await runSnippet(applyLutSnippet(unique_ids, node_index, path_));
         if ('result' in r) return r.result;
         return ok({ ...r.data, changed: asList(r.data['changed']), failed: asList(r.data['failed']) });

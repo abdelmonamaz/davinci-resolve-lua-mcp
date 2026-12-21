@@ -79,9 +79,10 @@ Not negotiable without the user's say-so.
   `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`
   exceeds 300 (current sizes as of
   the 49-tool mark plus the import_timeline_file .otioz fallback and the brand.json wiring into
-  add_title/add_logo/add_lower_third/add_end_card: 1397 / 1388 / 222 / 278 / 100 /
-  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 112 / 1183 / 399 / 104 / 68 / 88 /
-  130 / 124 / 81; `tests/toolsTitles.test.ts` is now 1 line from its own cap -- the next addition
+  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1397 / 1408 /
+  222 / 294 / 100 /
+  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 146 / 1216 / 399 / 104 / 68 / 88 /
+  130 / 124 / 81; `tests/toolsTitles.test.ts` is 1 line from its own cap -- the next addition
   there needs either trimming an existing test or moving one out, not raising the number). These
   are
   navigability caps, not a
@@ -131,7 +132,13 @@ Not negotiable without the user's say-so.
   registration pattern to separate out; the same font/colour defaulting was then extended to
   `add_lower_third` (also in `serverTitles.ts`) and to `add_end_card` (in `serverEndCard.ts`),
   with the shared `resolveBrandPath()` helper moved from `serverTitles.ts` into `brandKit.ts`
-  itself once a second file needed it, rather than duplicated;
+  itself once a second file needed it, rather than duplicated; the same brand_path pattern was
+  then extended to `apply_lut` (defaults `lut_path` from `color.technical_lut`, in
+  `serverColor.ts`) and `set_cinematic_crop` (defaults `ratio`/`mode` from `crop.default_ratio`/
+  `crop.mode`, in `server.ts`'s own handler, skipping a brand value that is not one of the
+  tool's own four ratios or two modes rather than passing it through unchecked) -- both needed
+  `BrandKitSubset` itself extended with `color`/`crop` sections, still following the same
+  deliberately-permissive-loader rule;
   never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
