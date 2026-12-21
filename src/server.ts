@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 47 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 48 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -56,6 +56,7 @@ import type { Envelope } from './channel.js';
 import { BridgeError, START_INSTRUCTION, type Bridge } from './protocol.js';
 import { registerBookendTools } from './serverBookends.js';
 import { registerColorTools } from './serverColor.js';
+import { registerEndCardTools } from './serverEndCard.js';
 import { registerFusionTemplateTools } from './serverFusionTemplate.js';
 import { registerTitleTools } from './serverTitles.js';
 import { anyRecord, asList, chunkError, errorText, fail, failFrom, isRecord, offsetSchema, ok, parseBinPath, type ToolResult } from './serverSupport.js';
@@ -111,6 +112,7 @@ export const TOOL_NAMES = [
   'add_lower_third',
   'add_intro_outro',
   'apply_fusion_template',
+  'add_end_card',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -124,7 +126,7 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro and apply_fusion_template also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, add_end_card, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template and add_end_card also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.
 
@@ -138,7 +140,9 @@ add_lower_third solves add_title's single biggest limitation: it builds the Fusi
 
 add_intro_outro places a Media Pool clip at the start and/or end of the current timeline. The outro is a plain append (like add_overlay, always after whatever is already on the track). The intro is a true ripple insert built by hand, since no API ripple-inserts an arbitrary clip: measured that InsertFusionTitleIntoTimeline's own ripple already moves every track, not just track 1, so every item on every video/audio/subtitle track is shifted later by the intro's duration (itself measured by a reversible append-then-lift probe before anything is shifted) before the intro is moved into the opened gap with TimelineItem:SetPosition, never SetStart/SetEnd — measured that SetStart/SetEnd silently overwrites whatever real content a long-distance move happens to cross, while SetPosition relocates atomically with no such corruption. Markers are not shifted along with the intro. Requires confirm=true: the intro reorders the entire timeline.
 
-apply_fusion_template imports an external .comp file onto one timeline item (TimelineItem:ImportFusionComp), found by unique_id across every track. Measured: it activates immediately, no separate load call needed, and a second call on the same item replaces its one existing composition instead of adding another (unmeasured on an item that already carries two or more). Whether the result composites over the clip's own footage or fully replaces it depends entirely on how comp_path was authored — this tool cannot tell which from the path alone, so test on a throwaway clip first. Requires confirm=true.`;
+apply_fusion_template imports an external .comp file onto one timeline item (TimelineItem:ImportFusionComp), found by unique_id across every track. Measured: it activates immediately, no separate load call needed, and a second call on the same item replaces its one existing composition instead of adding another (unmeasured on an item that already carries two or more). Whether the result composites over the clip's own footage or fully replaces it depends entirely on how comp_path was authored — this tool cannot tell which from the path alone, so test on a throwaway clip first. Requires confirm=true.
+
+add_end_card reuses add_lower_third's exact build (scratch-timeline Fusion title, text/font/colour/size set on the TextPlus tool, Timeline:CreateCompoundClip) but, unlike add_logo/add_lower_third, has no start_frame/omit-for-whole-timeline option: duration_frames is required, the compound clip is sized to it before compounding, and placement is a plain MediaPool:AppendToTimeline with no SetStart/SetEnd override afterward, so it always lands after whatever already exists on track_index with no risk of overwriting existing content. Requires confirm=true.`;
 
 export type { ToolResult } from './serverSupport.js';
 export { asList } from './serverSupport.js';
@@ -1313,6 +1317,7 @@ export function createServer(deps: ServerDeps): McpServer {
   registerTitleTools(server, { guard, runSnippet });
   registerBookendTools(server, { guard, runSnippet });
   registerFusionTemplateTools(server, { config, guard, runSnippet });
+  registerEndCardTools(server, { guard, runSnippet });
 
   return server;
 }

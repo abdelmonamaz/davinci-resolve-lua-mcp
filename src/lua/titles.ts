@@ -6,8 +6,9 @@ import { luaInt, luaNumber, luaString, NEED_TIMELINE, PRELUDE } from '../lua.js'
 
 /** Font/Size/Red1/Green1/Blue1 on a TextPlus tool already in scope as `text_tool`, each pcall-wrapped
  * individually so one failing (e.g. an unknown font name silently ignored by Fusion) never blocks
- * the others or the text itself. Shared by add_title and add_lower_third. */
-function textExtrasLua(opts: { font?: string | undefined; size?: number | undefined; color?: { r: number; g: number; b: number } | undefined }): string {
+ * the others or the text itself. Shared by add_title, add_lower_third and (via lua/endCard.ts)
+ * add_end_card. */
+export function textExtrasLua(opts: { font?: string | undefined; size?: number | undefined; color?: { r: number; g: number; b: number } | undefined }): string {
   const { font, size, color } = opts;
   let out = '';
   if (font !== undefined) out += `pcall(function() text_tool:SetInput("Font", ${luaString(font)}) end)\n`;

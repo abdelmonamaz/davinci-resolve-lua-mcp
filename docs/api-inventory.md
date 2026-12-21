@@ -902,3 +902,35 @@ besoin du plan, seulement importer), puis importé avec succès sur le clip cibl
 `comp_count:1` et `comp_names:["Composition 1"]`. Un `unique_id` inconnu et un `comp_path` invalide
 sont tous deux rapportés comme `isError`. 47 outils ; suite Node à 122 tests passés, 5 ignorés ;
 gate de bundle à 47 outils.
+
+## Phase 6 (add_end_card) — carte de fin en lecture seule de nouvelle mesure
+
+`add_end_card` est une composition pure de mécanismes déjà mesurés pour `add_lower_third` : même
+construction sur une timeline jetable (`InsertFusionTitleIntoTimeline`, texte/police/couleur/taille
+sur le `TextPlus` via `SetInput("StyledText", ...)`/`"Center"`, puis `Timeline:CreateCompoundClip`
+pour obtenir un `MediaPoolItem` réutilisable). Aucune mesure nouvelle n'a donc été nécessaire : la
+seule décision de conception est l'abandon délibéré de la convention `start_frame`/
+`duration_frames` omis = « toute la timeline courante » qu'utilisent `add_logo`/`add_lower_third` —
+dangereuse et absurde pour une carte de fin, qui par définition vient après tout le reste.
+`duration_frames` est donc un argument obligatoire : l'item est dimensionné à cette longueur exacte
+par `SetEnd` avant le compoundage (même ordre critique que pour `add_lower_third` : une fois
+compoundé, `TimelineItem:GetFusionCompByIndex(1)` sur l'item EXTÉRIEUR renvoie `nil`, donc
+texte/police/couleur/taille et le dimensionnement doivent précéder `CreateCompoundClip`), puis
+placé par un simple `MediaPool:AppendToTimeline` **sans** `SetStart`/`SetEnd` après coup — puisque
+la longueur native du clip compound correspond déjà exactement à `duration_frames`, l'append
+suffit et atterrit toujours après tout ce qui existe déjà sur la piste, sans risque d'écraser du
+contenu existant (contrairement à `add_logo`/`add_lower_third` dont l'omission de plage écrase tout
+sur la piste). Nouveau domaine dès le départ : `src/lua/endCard.ts` (réutilise `textExtrasLua`,
+désormais exporté de `lua/titles.ts`) + `src/serverEndCard.ts` + `tests/toolsEndCard.test.ts`.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `add_end_card` refuse sans confirm ; sur
+`bridge-smoke` lui-même, loin du contenu déjà placé par `add_lower_third`, construit un titre
+"Text+" sur une timeline jetable (`RLB_ec_scratch_<id>`), le compound sous `RLB End Card: ...`, la
+timeline jetable disparaît (confirmée absente via `list_timelines`), le clip compound reste bien
+dans le Media Pool (confirmé via `find_clip`) et l'item placé a exactement `duration_frames` de
+longueur, posé juste après l'item `add_lower_third` sur V1 — aucun contenu existant écrasé. Suite
+Node à 124 tests passés, 5 ignorés ; gate de bundle à 48 outils ; smoke complet : 91 checks, 0
+échec.
+
+**Hors périmètre, restant pour une session future** : `add_fusion_transition` (keyframes/
+`BezierSpline`, non mesuré) reste à construire.

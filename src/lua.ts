@@ -39,6 +39,10 @@ import { addIntroOutroSnippet } from './lua/bookends.js';
 // apply_fusion_template is a new domain from the start: generic external Fusion comp import.
 export { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
 import { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
+// add_end_card is a new domain from the start: it reuses add_lower_third's title/compound mechanism
+// but places with a plain append rather than the start_frame/duration_frames range dance.
+export { addEndCardSnippet } from './lua/endCard.js';
+import { addEndCardSnippet } from './lua/endCard.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1353,6 +1357,7 @@ export function allSnippetSamples(): Record<string, string> {
     addIntroOnly: addIntroOutroSnippet({ mediaUniqueId: 'id1', trackIndex: 2 }, undefined),
     addOutroOnly: addIntroOutroSnippet(undefined, { mediaUniqueId: 'id2', trackIndex: 1 }),
     applyFusionTemplate: applyFusionTemplateSnippet('id "item"', '/Users/x/kit "brand"/end_card.comp'),
+    addEndCard: addEndCardSnippet('Merci d\'avoir regardé "la vidéo"\n', 'Text+', 1, 50, 50, 100, 90, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),

@@ -63,10 +63,13 @@ check_cap "$D/lua/bookends.ts" 300
 check_cap "$D/serverBookends.ts" 300
 check_cap "$D/lua/fusionTemplate.ts" 300
 check_cap "$D/serverFusionTemplate.ts" 300
+check_cap "$D/lua/endCard.ts" 300
+check_cap "$D/serverEndCard.ts" 300
 check_cap "$R/tests/tools.test.ts" 1300
 check_cap "$R/tests/toolsTitles.test.ts" 400
 check_cap "$R/tests/toolsBookends.test.ts" 300
 check_cap "$R/tests/toolsFusionTemplate.test.ts" 300
+check_cap "$R/tests/toolsEndCard.test.ts" 300
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi
 exit "$fail"
