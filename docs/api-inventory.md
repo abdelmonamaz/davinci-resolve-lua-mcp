@@ -851,3 +851,54 @@ tel quel contre le vrai pont, hors harnais de smoke) avec le même résultat, et
 
 **Hors périmètre, restant pour une session future** : `add_end_card` et
 `apply_fusion_template`/`add_fusion_transition` restent à construire.
+
+## Phase 6 (apply_fusion_template) — import d'une composition Fusion externe
+
+`apply_fusion_template` importe un fichier `.comp` sur un item de la timeline
+(`TimelineItem:ImportFusionComp`), trouvé par `unique_id` sur toutes les pistes. Contrairement à
+`add_intro_outro`, qui a dû tout construire à la main faute de mécanisme d'insertion générique,
+celui-ci existe déjà dans l'API — mais son comportement réel (activation, remplacement vs
+composition) n'était documenté nulle part et a été mesuré en direct sur `"New Project 1"` :
+
+- **`ImportFusionComp` active la composition importée immédiatement** : une capture d'image prise
+  juste après l'appel, sans aucun `LoadFusionCompByName` explicite, reflète déjà le nouveau rendu.
+  Un appel explicite à `LoadFusionCompByName` après coup n'a rien changé — confirmé inutile.
+- **Un second import sur le même item REMPLACE sa composition existante au lieu de s'accumuler** :
+  mesuré en import­ant deux titres différents ("FIRST" puis "SECOND") à la suite sur le même item —
+  `GetFusionCompCount()` reste à 1 et `GetFusionCompNameList()` reste `["Composition 1"]` les deux
+  fois, mais le rendu capturé change bien de "FIRST" à "SECOND". Comportement sur un item qui porte
+  déjà 2 compositions ou plus (ajoutées à la main dans la page Fusion de Resolve) non mesuré.
+- **Le nom interne Fusion d'une composition (`comp:GetAttrs().COMPS_Name`, ex. `"Composition4"`,
+  un compteur global de session) diffère du nom que Resolve expose côté scripting
+  (`GetFusionCompNameList()`, ex. `"Composition 1"`, propre à cet item) — seul le second doit servir
+  à l'identifier depuis ce serveur.
+- **Le point le plus important, découvert par une vraie capture d'image avant/après, pas supposé** :
+  importer une composition de titre auto-suffisante (du genre que `add_title`/`add_lower_third`
+  construisent via `InsertFusionTitleIntoTimeline`, sans nœud `MediaIn`) sur un clip porteur
+  (`icon.png`) **remplace entièrement son rendu** par celui, auto-généré, du titre (fond noir et
+  texte) — le contenu d'origine du clip disparaît purement et simplement de l'image capturée. Une
+  première tentative, où le nœud `TextPlus` était simplement ajouté au comp sans être câblé à la
+  sortie (`AddFusionComp()` + `AddTool("TextPlus")`, sans connexion), n'a RIEN changé au rendu (le
+  nœud flottant n'affecte rien) — ce qui a d'abord fait croire, à tort, que l'activation nécessitait
+  un appel explicite ; en réalité c'est le câblage du nœud, pas l'activation, qui manquait. Un
+  `.comp` construit depuis la page Fusion d'un clip existant (où Resolve câble d'office une chaîne
+  `MediaIn` → ... → `MediaOut`) composerait vraisemblablement par-dessus le métrage au lieu de le
+  remplacer, mais ce cas n'a pas pu être mesuré : aucun fichier de ce genre n'existe dans ce dépôt.
+  L'outil ne peut pas distinguer les deux cas depuis le seul chemin du fichier — documenté comme
+  tel, à vérifier sur un clip jetable avant un usage réel.
+
+**Conception retenue** : un appel simple — trouver l'item par `unique_id` (le même
+`find_timeline_item` partagé que `trim_timeline_item`), `ImportFusionComp(comp_path)`, retourner
+`comp_count`/`comp_names`. `confirm=true` requis : l'opération change le rendu visible du clip, et
+peut le remplacer entièrement selon le fichier fourni. Nouveau domaine dès le départ
+(`src/lua/fusionTemplate.ts` + `src/serverFusionTemplate.ts`), sans lien avec les mécanismes des
+titres/logo/bookends.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : sur une timeline jetable dédiée (jamais
+`bridge-smoke` elle-même), `apply_fusion_template` refuse sans confirm ; un titre Fusion prouvé est
+construit via le vrai outil `add_title` à un timecode loin du clip cible, exporté avec
+`TimelineItem:ExportFusionComp` (appel Lua brut, non exposé comme outil — exporter n'est pas le
+besoin du plan, seulement importer), puis importé avec succès sur le clip cible, rapportant
+`comp_count:1` et `comp_names:["Composition 1"]`. Un `unique_id` inconnu et un `comp_path` invalide
+sont tous deux rapportés comme `isError`. 47 outils ; suite Node à 122 tests passés, 5 ignorés ;
+gate de bundle à 47 outils.

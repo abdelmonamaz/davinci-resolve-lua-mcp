@@ -55,7 +55,7 @@ const TOOL_NAMES = [
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
   'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
-  'add_title', 'add_logo', 'add_lower_third', 'add_intro_outro',
+  'add_title', 'add_logo', 'add_lower_third', 'add_intro_outro', 'apply_fusion_template',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
@@ -251,6 +251,7 @@ const st = {
   importedClipId: undefined,
   lowerThirdMediaId: undefined,
   bookendsTimelineId: undefined,
+  fusionTemplateTimelineId: undefined,
   prevTimelineId: undefined,
   prevTimelineName: undefined,
   prevPage: undefined,
@@ -265,6 +266,7 @@ function manualCleanup() {
   if (st.importedClipId) parts.push(`delete the imported "icon.png" Media Pool clip (unique id ${st.importedClipId})`);
   if (st.lowerThirdMediaId) parts.push(`delete the "RLB Lower Third" compound clip (unique id ${st.lowerThirdMediaId})`);
   if (st.bookendsTimelineId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-bookends" (unique id ${st.bookendsTimelineId})`);
+  if (st.fusionTemplateTimelineId) parts.push(`delete the timeline "${SMOKE_TIMELINE}-fusiontpl" (unique id ${st.fusionTemplateTimelineId})`);
   if (st.binId) parts.push(`delete the "RLB_smoke_bin" Media Pool bin (unique id ${st.binId})`);
   if (st.jobId) parts.push(`remove render job ${st.jobId} from the Deliver page render queue`);
   if (st.renderDir) parts.push(`delete ${st.renderDir}`);
@@ -273,7 +275,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 46 tools', async () => {
+  await check('tools/list has the 47 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);
@@ -1107,6 +1109,88 @@ return { items = out }`);
       line('SKIP', 'add_intro_outro', 'icon.png was not imported');
     }
 
+    if (st.importedClipId) {
+      // apply_fusion_template needs a real .comp file to import. Rather than require a brand-kit
+      // asset, this builds one with add_title itself (already proven) on its own throwaway
+      // timeline, exports it with a raw ExportFusionComp call (not itself a wrapped tool), then
+      // applies that export onto a different clip with the real apply_fusion_template tool.
+      let targetItemId;
+      let compDir;
+      await check(`create_timeline ${SMOKE_TIMELINE}-fusiontpl for apply_fusion_template (its own throwaway timeline, never bridge-smoke)`, async () => {
+        const r = await call('create_timeline', { name: `${SMOKE_TIMELINE}-fusiontpl`, confirm: true });
+        expect(!r.isError, r.data.error ?? r.text);
+        st.fusionTemplateTimelineId = r.data.unique_id;
+        return `unique id ${r.data.unique_id}, became_current ${r.data.became_current}`;
+      });
+
+      if (st.fusionTemplateTimelineId) {
+        await check('place icon.png on fusiontpl V1 as the target clip (append_clips)', async () => {
+          const r = await call('append_clips', { clips: [{ unique_id: st.importedClipId }], track_index: 1 });
+          expect(!r.isError, r.data.error ?? r.text);
+          const items = asList(r.data.items);
+          expect(items.length === 1, `expected 1 appended item, got ${items.length}`);
+          targetItemId = await lua(`${LUA_PRELUDE}local tl = find_tl(${luaStr(st.fusionTemplateTimelineId)})
+if not tl then error("fusiontpl timeline not found by unique id") end
+local track_items = tl:GetItemListInTrack("video", 1) or {}
+if #track_items ~= 1 then error("expected exactly 1 item on fusiontpl V1, found " .. #track_items) end
+return track_items[1]:GetUniqueId()`);
+          return `target unique_id ${targetItemId}, ${items[0].start}..${items[0].end}`;
+        });
+
+        let compPath;
+        if (targetItemId) {
+          await check('add_title builds a proven Fusion title well after the target clip (for exporting, not for the ripple)', async () => {
+            const r = await call('add_title', { text: 'PROBE', timecode: '01:00:10:00', style: 'Text+', confirm: true });
+            expect(!r.isError, r.data.error ?? r.text);
+            compDir = mkdtempSync(join(tmpdir(), 'bridge-smoke-fusiontpl-'));
+            compPath = join(compDir, 'title.comp');
+            const exported = await lua(`${LUA_PRELUDE}local tl = find_tl(${luaStr(st.fusionTemplateTimelineId)})
+if not tl then error("fusiontpl timeline not found by unique id") end
+local function find_item(id)
+  local items = tl:GetItemListInTrack("video", 1) or {}
+  for i = 1, #items do if items[i]:GetUniqueId() == id then return items[i] end end
+  return nil
+end
+local title_item = find_item(${luaStr(r.data.unique_id)})
+if not title_item then error("title item not found by unique id") end
+return title_item:ExportFusionComp(${luaStr(compPath)}, 1)`);
+            expect(exported === true, `ExportFusionComp returned ${JSON.stringify(exported)}`);
+            expect(existsSync(compPath), `no file at ${JSON.stringify(compPath)}`);
+            return `exported title unique_id ${r.data.unique_id} to ${compPath}`;
+          });
+
+          if (compPath) {
+            await check('apply_fusion_template refuses without confirm, then imports the exported .comp onto the target clip', async () => {
+              const refused = await call('apply_fusion_template', { unique_id: targetItemId, comp_path: compPath });
+              expect(refused.isError === true, `not refused: ${JSON.stringify(refused.data)}`);
+              expect(/confirm=true/.test(String(refused.data.error)), `error text ${JSON.stringify(refused.data.error)}`);
+              const r = await call('apply_fusion_template', { unique_id: targetItemId, comp_path: compPath, confirm: true });
+              expect(!r.isError, r.data.error ?? r.text);
+              expect(r.data.comp_count === 1, `comp_count ${JSON.stringify(r.data.comp_count)}`);
+              expect(asList(r.data.comp_names).length === 1, `comp_names ${JSON.stringify(r.data.comp_names)}`);
+              return `comp_count ${r.data.comp_count}, comp_names ${JSON.stringify(r.data.comp_names)}`;
+            });
+
+            await check('apply_fusion_template surfaces a missing unique_id and a bad comp_path as isError', async () => {
+              const missing = await call('apply_fusion_template', { unique_id: 'no-such-id', comp_path: compPath, confirm: true });
+              expect(missing.isError === true, `not refused: ${JSON.stringify(missing.data)}`);
+              const badPath = await call('apply_fusion_template', { unique_id: targetItemId, comp_path: join(compDir, 'missing.comp'), confirm: true });
+              expect(badPath.isError === true, `not refused: ${JSON.stringify(badPath.data)}`);
+            });
+          }
+        }
+        if (compDir) rmSync(compDir, { recursive: true, force: true });
+
+        await check('set_current_timeline back to bridge-smoke before continuing', async () => {
+          const r = await call('set_current_timeline', { name: SMOKE_TIMELINE });
+          expect(!r.isError, r.data.error ?? r.text);
+          return `${JSON.stringify(r.data.name)} (index ${r.data.index})`;
+        });
+      }
+    } else {
+      line('SKIP', 'apply_fusion_template', 'icon.png was not imported');
+    }
+
     let markersAdded = 0;
     const addMarker = (frame, name) => call('add_marker', { frame, color: 'Blue', name, note: SMOKE_TIMELINE, duration: 1 });
     if (hasContent) {
@@ -1311,6 +1395,8 @@ ${st.createId ? `local created2 = find_tl(${luaStr(st.createId)})
 if created2 then r.created_deleted = project:GetMediaPool():DeleteTimelines({ created2 }) else r.created_deleted = "absent" end` : ''}
 ${st.bookendsTimelineId ? `local bookends = find_tl(${luaStr(st.bookendsTimelineId)})
 if bookends then r.bookends_deleted = project:GetMediaPool():DeleteTimelines({ bookends }) else r.bookends_deleted = "absent" end` : ''}
+${st.fusionTemplateTimelineId ? `local fusiontpl = find_tl(${luaStr(st.fusionTemplateTimelineId)})
+if fusiontpl then r.fusiontpl_deleted = project:GetMediaPool():DeleteTimelines({ fusiontpl }) else r.fusiontpl_deleted = "absent" end` : ''}
 local smoke = find_tl(id)
 if smoke then r.deleted_timeline = project:GetMediaPool():DeleteTimelines({ smoke }) else r.deleted_timeline = "absent" end
 ${st.importedClipId ? `local function find_clip(folder, clip_id)
@@ -1358,6 +1444,7 @@ return r`);
     if (st.duplicateId) expect(r.duplicate_deleted === true || r.duplicate_deleted === 'absent', `duplicate DeleteTimelines returned ${JSON.stringify(r.duplicate_deleted)}. ${manualCleanup()}`);
     if (st.createId) expect(r.created_deleted === true || r.created_deleted === 'absent', `create_timeline DeleteTimelines returned ${JSON.stringify(r.created_deleted)}. ${manualCleanup()}`);
     if (st.bookendsTimelineId) expect(r.bookends_deleted === true || r.bookends_deleted === 'absent', `bookends timeline DeleteTimelines returned ${JSON.stringify(r.bookends_deleted)}. ${manualCleanup()}`);
+    if (st.fusionTemplateTimelineId) expect(r.fusiontpl_deleted === true || r.fusiontpl_deleted === 'absent', `fusiontpl timeline DeleteTimelines returned ${JSON.stringify(r.fusiontpl_deleted)}. ${manualCleanup()}`);
     if (st.importedClipId) expect(r.clip_deleted === true || r.clip_deleted === 'absent', `imported clip DeleteClips returned ${JSON.stringify(r.clip_deleted)}. ${manualCleanup()}`);
     if (st.lowerThirdMediaId) expect(r.lt_clip_deleted === true || r.lt_clip_deleted === 'absent', `lower third compound clip DeleteClips returned ${JSON.stringify(r.lt_clip_deleted)}. ${manualCleanup()}`);
     if (st.binId) expect(r.bin_deleted === true || r.bin_deleted === 'absent', `RLB_smoke_bin DeleteFolders returned ${JSON.stringify(r.bin_deleted)}. ${manualCleanup()}`);
@@ -1365,7 +1452,7 @@ return r`);
     if (st.prevTimelineId) expect(r.restored_timeline === true, `restoring the previous timeline: ${JSON.stringify(r.restored_timeline)}`);
     if (st.prevPage) expect(r.page === st.prevPage, `page is ${r.page}, expected ${st.prevPage}`);
     if (st.renderDir) rmSync(st.renderDir, { recursive: true, force: true });
-    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.bookendsTimelineId ? ' (incl. bookends)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
+    return `timeline(s) deleted${st.duplicateId ? ' (incl. duplicate)' : ''}${st.createId ? ' (incl. create_timeline)' : ''}${st.bookendsTimelineId ? ' (incl. bookends)' : ''}${st.fusionTemplateTimelineId ? ' (incl. fusiontpl)' : ''}${st.importedClipId ? ', imported clip deleted' : ''}${st.lowerThirdMediaId ? ', lower third compound clip deleted' : ''}${st.binId ? ', bin deleted' : ''}${r.stopped_render ? ' (render stopped first)' : ''}, ${r.timeline_count} timeline(s) left, page ${r.page}${st.jobId ? ', render job deleted' : ''}${st.renderDir ? ', temp dir removed' : ''}`;
   });
 }
 

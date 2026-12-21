@@ -36,6 +36,9 @@ import { addLogoSnippet } from './lua/logo.js';
 // add_intro_outro is a new domain from the start: whole-timeline ripple-shifting, unrelated to titles/logo.
 export { addIntroOutroSnippet, type BookendPlacement } from './lua/bookends.js';
 import { addIntroOutroSnippet } from './lua/bookends.js';
+// apply_fusion_template is a new domain from the start: generic external Fusion comp import.
+export { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
+import { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1349,6 +1352,7 @@ export function allSnippetSamples(): Record<string, string> {
     addIntroOutroBoth: addIntroOutroSnippet({ mediaUniqueId: 'id "intro"', trackIndex: 1 }, { mediaUniqueId: 'id2', trackIndex: 1 }),
     addIntroOnly: addIntroOutroSnippet({ mediaUniqueId: 'id1', trackIndex: 2 }, undefined),
     addOutroOnly: addIntroOutroSnippet(undefined, { mediaUniqueId: 'id2', trackIndex: 1 }),
+    applyFusionTemplate: applyFusionTemplateSnippet('id "item"', '/Users/x/kit "brand"/end_card.comp'),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),
