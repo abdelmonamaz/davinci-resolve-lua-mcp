@@ -890,6 +890,26 @@ test('set_cinematic_crop refuses without confirm, refuses a ratio that would not
   }
 });
 
+test('set_cinematic_crop defaults ratio/mode from brand.json\'s crop section when both are omitted', async () => {
+  const stub = new StubBridge().reply({
+    result: {
+      ok: true, mode: 'native', ratio: 1.85, timeline: 'TL', width: 1920, height: 1038, target_height: 1038,
+      before: { timelineResolutionHeight: '1080' }, after: { timelineResolutionHeight: '1038' },
+      items_updated: ['c1'], items_failed: [],
+    },
+  });
+  const r = await rig(stub);
+  try {
+    const brandPath = path.join(r.dirs.root, 'brand.json');
+    await fsp.writeFile(brandPath, JSON.stringify({ crop: { default_ratio: '1.85', mode: 'native' } }));
+    const result = structured(await r.client.callTool({ name: 'set_cinematic_crop', arguments: { brand_path: brandPath, confirm: true } }));
+    assert.deepEqual(result['items_updated'], ['c1']);
+    assert.match(stub.lastCode(), /local ratio = 1\.85/);
+  } finally {
+    await r.close();
+  }
+});
+
 test('list_luts walks the system and per-user LUT folders on disk, filters by query, and paginates', async () => {
   const lutRoot = await makeTempDirs('rlb-test-lut-');
   const systemLutDir = path.join(lutRoot.root, 'system-lut');
@@ -936,6 +956,19 @@ test('apply_lut applies a LUT by node index, clears it with an empty path, and r
     const cleared = structured(await r.client.callTool({ name: 'apply_lut', arguments: { unique_ids: ['id1'], node_index: 1, lut_path: '' } }));
     assert.deepEqual(cleared['changed'], ['id1']);
     assert.match(stub.lastCode(), /lut_path = ""/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('apply_lut defaults lut_path from brand.json\'s color.technical_lut when omitted', async () => {
+  const stub = new StubBridge().reply({ result: { changed: ['id1'], failed: [], timeline: 'TL', node_index: 1, lut_path: 'color/tech.cube' } });
+  const r = await rig(stub);
+  try {
+    const brandPath = path.join(r.dirs.root, 'brand.json');
+    await fsp.writeFile(brandPath, JSON.stringify({ color: { technical_lut: 'color/tech.cube' } }));
+    await r.client.callTool({ name: 'apply_lut', arguments: { unique_ids: ['id1'], node_index: 1, brand_path: brandPath } });
+    assert.ok(stub.lastCode().includes('tech.cube'), 'the brand-resolved absolute LUT path reached the Lua call');
   } finally {
     await r.close();
   }

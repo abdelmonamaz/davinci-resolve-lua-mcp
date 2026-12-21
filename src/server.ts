@@ -8,6 +8,7 @@ import * as z from 'zod/v4';
 import type { Config } from './config.js';
 import { expandHome, isAsciiPath, TIMEOUT_MAX_S, TIMEOUT_MIN_S } from './config.js';
 import type { InstallResult } from './bridgeInstall.js';
+import { loadBrandKit, resolveBrandPath } from './brandKit.js';
 import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
 import { buildOtiozFallback, removeOtiozFallback } from './otioBundle.js';
@@ -130,6 +131,8 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
 There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, add_end_card, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template and add_end_card also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+
+For a full edit built from an edit_plan.json (the montage-resolve workflow: rush analysis and plan validation happen in the media-lab-mcp companion, which hands this server an .otio via build_timeline_file), the recommended order through this server's own tools is: backup_project; import_timeline_file the .otio into a freshly named timeline; apply_lut, then apply_cdl, then apply_look (technical normalization before a match grade before a creative look); set_cinematic_crop; add_logo, add_title, add_intro_outro and add_end_card; then render_current_timeline once the user has reviewed it. Back up before starting this sequence, not only before each individual tool: the calls compound on one project and there is no undo across them. Give every revision of an edit plan its own new timeline with the version in its name (e.g. "Montage v2", built the same way from scratch rather than edited in place over "Montage v1") so earlier versions stay inspectable side by side; delete an earlier version's timeline only once the user has said the newer one replaces it, under the same confirm=true rule as any other destructive cleanup.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.
 
@@ -1308,10 +1311,11 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: 'Apply a cinematic crop ratio',
       description:
-        "Narrows the current timeline to a cinematic ratio, computed from the timeline's own width. mode \"bars\" calls Timeline:SetOutputBlanking (letterbox bars at render/delivery; the API call and its read-back are measured, a rendered file's actual pixels were not inspected). mode \"native\" shrinks the timeline's own resolution (Timeline:SetSettings, like set_timeline_format) and sets every video-track item's Scaling to Crop (resolve.SCALE_CROP) so clips fill the narrower frame instead of letterboxing; items_failed lists any item that refused (e.g. a generator). Refuses with an error, no change made, when the ratio would not narrow the timeline. Adds or changes permanent, visible project state, so it refuses unless confirm is true.",
+        "Narrows the current timeline to a cinematic ratio, computed from the timeline's own width. mode \"bars\" calls Timeline:SetOutputBlanking (letterbox bars at render/delivery; the API call and its read-back are measured, a rendered file's actual pixels were not inspected). mode \"native\" shrinks the timeline's own resolution (Timeline:SetSettings, like set_timeline_format) and sets every video-track item's Scaling to Crop (resolve.SCALE_CROP) so clips fill the narrower frame instead of letterboxing; items_failed lists any item that refused (e.g. a generator). Refuses with an error, no change made, when the ratio would not narrow the timeline. brand_path, when given, reads a Phase 10 montage-kit brand.json and uses its crop.default_ratio/crop.mode as defaults for ratio/mode whenever those are omitted here (an explicit value takes precedence; a brand.json value outside this tool's own ratio/mode sets is ignored, not passed through). Adds or changes permanent, visible project state, so it refuses unless confirm is true.",
       inputSchema: z.object({
-        ratio: z.enum(['2.39', '2.35', '2.00', '1.85']).describe('Target cinematic aspect ratio.'),
-        mode: z.enum(['bars', 'native']).describe('"bars": letterbox via Timeline:SetOutputBlanking. "native": shrink the timeline resolution and crop-scale every video clip.'),
+        ratio: z.enum(['2.39', '2.35', '2.00', '1.85']).optional().describe('Target cinematic aspect ratio. Defaults to brand_path\'s crop.default_ratio when omitted and it is one of these four values.'),
+        mode: z.enum(['bars', 'native']).optional().describe('"bars": letterbox via Timeline:SetOutputBlanking. "native": shrink the timeline resolution and crop-scale every video clip. Defaults to brand_path\'s crop.mode when omitted and it is one of these two values.'),
+        brand_path: z.string().min(1).max(4000).optional().describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies ratio/mode defaults; see description.'),
         confirm: z.boolean().default(false).describe('Must be true: this changes permanent, visible project state.'),
       }),
       outputSchema: z.looseObject({
@@ -1330,12 +1334,30 @@ export function createServer(deps: ServerDeps): McpServer {
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ ratio, mode, confirm }) =>
+    async ({ ratio, mode, brand_path, confirm }) =>
       guard('set_cinematic_crop', async () => {
         if (!confirm) return fail('refused: changing the cinematic crop needs confirm=true; ask the user, then call again');
-        const r = await runSnippet(setCinematicCropSnippet(Number(ratio), mode));
+        let resolvedRatio = ratio;
+        let resolvedMode = mode;
+        if ((resolvedRatio === undefined || resolvedMode === undefined) && brand_path !== undefined) {
+          const absBrandPath = resolveBrandPath(brand_path, config);
+          if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+          const kit = await loadBrandKit(absBrandPath);
+          if ('error' in kit) return fail(kit.error);
+          const brandRatio = kit.crop?.ratio;
+          const brandMode = kit.crop?.mode;
+          if (resolvedRatio === undefined && (brandRatio === '2.39' || brandRatio === '2.35' || brandRatio === '2.00' || brandRatio === '1.85')) {
+            resolvedRatio = brandRatio;
+          }
+          if (resolvedMode === undefined && (brandMode === 'bars' || brandMode === 'native')) {
+            resolvedMode = brandMode;
+          }
+        }
+        if (resolvedRatio === undefined) return fail('ratio is required when brand_path is not given (or its crop.default_ratio is not one of "2.39"/"2.35"/"2.00"/"1.85")');
+        if (resolvedMode === undefined) return fail('mode is required when brand_path is not given (or its crop.mode is not "bars"/"native")');
+        const r = await runSnippet(setCinematicCropSnippet(Number(resolvedRatio), resolvedMode));
         if ('result' in r) return r.result;
-        if (mode === 'native') {
+        if (resolvedMode === 'native') {
           return ok({ ...r.data, items_updated: asList(r.data['items_updated']), items_failed: asList(r.data['items_failed']) });
         }
         return ok(r.data);
@@ -1379,10 +1401,10 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   registerColorTools(server, { config, guard, runSnippet });
-  registerTitleTools(server, { guard, runSnippet });
+  registerTitleTools(server, { config, guard, runSnippet });
   registerBookendTools(server, { guard, runSnippet });
   registerFusionTemplateTools(server, { config, guard, runSnippet });
-  registerEndCardTools(server, { guard, runSnippet });
+  registerEndCardTools(server, { config, guard, runSnippet });
 
   return server;
 }
