@@ -4,13 +4,13 @@
 // with the already-built guard()/runSnippet() closures.
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { addLogoSnippet, addTitleSnippet, type LogoCorner } from './lua.js';
+import { addLogoSnippet, addLowerThirdSnippet, addTitleSnippet, type LogoCorner } from './lua.js';
 import type { Envelope } from './channel.js';
 import { anyRecord, fail, ok, type ToolResult } from './serverSupport.js';
 
 const LOGO_CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'] as const satisfies readonly LogoCorner[];
 
-export type TitleToolName = 'add_title' | 'add_logo';
+export type TitleToolName = 'add_title' | 'add_logo' | 'add_lower_third';
 
 export interface TitleToolDeps {
   guard: (tool: TitleToolName, fn: () => Promise<ToolResult>) => Promise<ToolResult>;
@@ -99,6 +99,51 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
         }
         const range = start_frame !== undefined && duration_frames !== undefined ? { startFrame: start_frame, durationFrames: duration_frames } : undefined;
         const r = await runSnippet(addLogoSnippet(media_unique_id, track_index, corner, margin_pct, width_pct, opacity, range));
+        return 'result' in r ? r.result : ok(r.data);
+      }),
+  );
+
+  // 45. add_lower_third ---------------------------------------------------------------------------
+  server.registerTool(
+    'add_lower_third',
+    {
+      title: 'Add a lower-third text overlay',
+      description:
+        'Builds a Fusion title ("Text+" or "Scroll") on a throwaway scratch timeline, wraps it into a reusable Media Pool item with Timeline:CreateCompoundClip, then places that non-destructively on a video track that must already exist (AppendToTimeline, like add_overlay/add_logo) — unlike add_title, this never ripple-inserts and never has to land on track 1. Measured: the compound clip composites with real alpha transparency over whatever is on a lower track. x_pct/y_pct position the text via the TextPlus tool\'s "Center" input (0,0 = bottom-left of frame, 100,100 = top-right); because the default horizontal justification is left-aligned, Center is the text\'s left-anchored position, not its visual centre, so tune x_pct empirically for different text lengths. Text/font/colour/size must be set before compounding: a placed lower third cannot be re-texted afterward, only removed and rebuilt. Omitting start_frame/duration_frames spans the whole current timeline, and the SetStart/SetEnd that places it there overwrites everything already on that track (same as add_logo) — give an explicit range on any track with existing content. Requires confirm=true: it adds a visible, permanent clip.',
+      inputSchema: z.object({
+        text: z.string().min(1).max(2000).describe('Text for the title\'s TextPlus tool (StyledText).'),
+        track_index: z.int().min(1).max(500).describe('1-based video track; must already exist (check get_timeline_items\' video_tracks count), never created here.'),
+        style: z.enum(['Text+', 'Scroll']).default('Text+').describe('Fusion title name accepted by InsertFusionTitleIntoTimeline on this build; "Text" is not offered (see add_title).'),
+        x_pct: z.number().min(0).max(100).default(50).describe('Horizontal text anchor, 0=left edge, 100=right edge (TextPlus "Center" input; see description for its left-justified-anchor caveat).'),
+        y_pct: z.number().min(0).max(100).default(15).describe('Vertical text anchor, 0=bottom edge, 100=top edge (TextPlus "Center" input).'),
+        opacity: z.number().min(0).max(100).default(100),
+        font: z.string().min(1).max(200).optional().describe('Font name for the TextPlus tool; an unknown name is silently ignored by Fusion, not reported as an error.'),
+        color: z.object({ r: z.number().min(0).max(1), g: z.number().min(0).max(1), b: z.number().min(0).max(1) }).optional().describe('RGB text colour, each channel 0..1.'),
+        size: z.number().positive().max(10).optional().describe('TextPlus "Size" input (a normalised float; Resolve\'s own default is 0.1).'),
+        start_frame: z.int().min(0).max(1_000_000_000).optional().describe('Absolute timeline frame to start at; requires duration_frames too. Omit both for the whole current timeline.'),
+        duration_frames: z.int().min(1).max(1_000_000_000).optional().describe('Length in frames; requires start_frame too. Omit both for the whole current timeline.'),
+        confirm: z.boolean().default(false).describe('Must be true: this adds a visible, permanent clip to the timeline.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        track_index: z.number(),
+        unique_id: z.string(),
+        name: z.string(),
+        media_unique_id: z.string(),
+        start: z.number(),
+        end: z.number(),
+        duration: z.number(),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ text, track_index, style, x_pct, y_pct, opacity, font, color, size, start_frame, duration_frames, confirm }) =>
+      guard('add_lower_third', async () => {
+        if (!confirm) return fail('refused: adding this lower third needs confirm=true; ask the user, then call again');
+        if ((start_frame === undefined) !== (duration_frames === undefined)) {
+          return fail('start_frame and duration_frames must be given together, or both omitted for the whole current timeline');
+        }
+        const range = start_frame !== undefined && duration_frames !== undefined ? { startFrame: start_frame, durationFrames: duration_frames } : undefined;
+        const r = await runSnippet(addLowerThirdSnippet(text, style, track_index, x_pct, y_pct, opacity, { font, color, size }, range));
         return 'result' in r ? r.result : ok(r.data);
       }),
   );

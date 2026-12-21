@@ -1,8 +1,26 @@
-// Phase 6 (Fusion titles, logo placement), split out of lua.ts from the start to keep that file
-// under its self-imposed line cap (CLAUDE.md), the same pattern Phase 5's src/lua/color.ts used.
+// Phase 6 (Fusion titles, lower thirds), split out of lua.ts from the start to keep that file
+// under its self-imposed line cap (CLAUDE.md); add_logo was split out again into lua/logo.ts once
+// add_lower_third pushed this file over its own cap, same rule: split by domain, never just raise
+// the number.
 import { luaInt, luaNumber, luaString, NEED_TIMELINE, PRELUDE } from '../lua.js';
 
-export type LogoCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center';
+/** Font/Size/Red1/Green1/Blue1 on a TextPlus tool already in scope as `text_tool`, each pcall-wrapped
+ * individually so one failing (e.g. an unknown font name silently ignored by Fusion) never blocks
+ * the others or the text itself. Shared by add_title and add_lower_third. */
+function textExtrasLua(opts: { font?: string | undefined; size?: number | undefined; color?: { r: number; g: number; b: number } | undefined }): string {
+  const { font, size, color } = opts;
+  let out = '';
+  if (font !== undefined) out += `pcall(function() text_tool:SetInput("Font", ${luaString(font)}) end)\n`;
+  if (size !== undefined) out += `pcall(function() text_tool:SetInput("Size", ${luaNumber(size)}) end)\n`;
+  if (color !== undefined) {
+    out += `pcall(function()
+  text_tool:SetInput("Red1", ${luaNumber(color.r)})
+  text_tool:SetInput("Green1", ${luaNumber(color.g)})
+  text_tool:SetInput("Blue1", ${luaNumber(color.b)})
+end)\n`;
+  }
+  return out;
+}
 
 /**
  * add_title: Timeline:InsertFusionTitleIntoTimeline(style) at the timecode given, then sets text
@@ -46,16 +64,7 @@ export function addTitleSnippet(
   } = {},
 ): string {
   const { durationSeconds, font, color, size } = opts;
-  let setExtras = '';
-  if (font !== undefined) setExtras += `pcall(function() text_tool:SetInput("Font", ${luaString(font)}) end)\n`;
-  if (size !== undefined) setExtras += `pcall(function() text_tool:SetInput("Size", ${luaNumber(size)}) end)\n`;
-  if (color !== undefined) {
-    setExtras += `pcall(function()
-  text_tool:SetInput("Red1", ${luaNumber(color.r)})
-  text_tool:SetInput("Green1", ${luaNumber(color.g)})
-  text_tool:SetInput("Blue1", ${luaNumber(color.b)})
-end)\n`;
-  }
+  const setExtras = textExtrasLua({ font, size, color });
   let durationBlock = '';
   if (durationSeconds !== undefined) {
     durationBlock = `local frame_rate = n((tl:GetSettings() or {}).timelineFrameRate) or 25
@@ -99,38 +108,58 @@ ${setExtras}${durationBlock}return { ok = true, timeline = tl:GetName(), unique_
 }
 
 /**
- * add_logo: MediaPool:AppendToTimeline onto a video track that must already exist (never
- * AddTrack, same reasoning as add_overlay), moved into place with SetStart/SetEnd (same
- * grow-the-other-bound-only ordering add_overlay uses), then positioned with Pan/Tilt/ZoomX/ZoomY
- * and forced to Scaling=Fit (2, measured in SCALE_MODES) so the placement math below holds.
+ * add_lower_third: unlike add_title, this is placed non-destructively via a measured workaround to
+ * InsertFusionTitleIntoTimeline's "always video track 1, ripple insert" limitation (there is still
+ * no API to target another track, or to insert without rippling): build the title on a throwaway
+ * scratch timeline, wrap it with Timeline:CreateCompoundClip into a reusable Media Pool item, delete
+ * the scratch timeline, then place that item with MediaPool:AppendToTimeline + SetStart/SetEnd, the
+ * same mechanism add_overlay/add_logo already use, onto any track at any position.
  *
  * Measured live (docs/api-inventory.md, Phase 6) rather than assumed:
- * - With Scaling=Fit, ZoomX=ZoomY=zoom, Pan=0, Tilt=0, a media item's FULL native canvas (not its
- *   visible content — Resolve does not know about transparent padding inside the asset) is scaled
- *   by `min(timelineW/assetW, timelineH/assetH) * zoom` and centred in the frame. Verified
- *   pixel-for-pixel: a 512x512 PNG with visible content occupying 448x429 of that canvas, placed
- *   on a 1920x1080 timeline at zoom=1, rendered the visible content at exactly 945x905 px
- *   (448*(1080/512) and 429*(1080/512), i.e. height-constrained fit) — decoded from a captured
- *   still with a throwaway PNG reader, not eyeballed.
- * - Pan is pixels right of centre, Tilt is pixels UP from centre (confirmed visually: a clip
- *   rendered with a large positive Tilt moved toward the top of frame, a large positive Pan moved
- *   it toward the right — the .pyi only documents the pixel magnitude range, not the sign).
- * - width_pct is solved for the zoom that makes the asset's own native width (not its visible
- *   content, which Resolve has no way to know) render at that fraction of the timeline's width;
- *   a logo PNG with a lot of built-in transparent padding will look smaller than width_pct implies.
- * corner positions the CENTRE of the rendered asset at (timelineHalf - margin - renderedHalf) from
- * the frame centre on each axis, so margin_pct is measured to the asset's own edge, not to the
- * visible content inside it, for the same reason.
+ * - CreateCompoundClip is a method of Timeline, not MediaPool (an easy mistake: the .pyi lists it
+ *   right after Timeline:DeleteClips). TimelineItem:GetFusionCompByIndex(1) on the COMPOUND item
+ *   (not the original title item wrapped inside it) returns nil — the inner Fusion comp is nested a
+ *   level deeper and not reachable from the outer item, so text/font/colour must be set BEFORE
+ *   compounding, never after; a compound clip placed this way is a fixed "stamp", not a
+ *   re-editable title.
+ * - The compound clip composites with real alpha transparency on an upper video track over whatever
+ *   is on a lower one (confirmed visually: a still of a colourful background clip on V1 with this
+ *   title placed on V2 showed both at once, the title's background fully transparent) — this is
+ *   genuinely a non-destructive overlay, unlike add_title.
+ * - TextPlus's "Center" input (not documented beyond its existence in the .pyi, which has no
+ *   per-tool input reference at all) is a {x, y, z} table, default {0.5, 0.5, 0}, confirmed settable
+ *   and read back exactly; measured visually (a captured still) that y runs bottom-to-top (low y =
+ *   near the bottom of frame, matching the same bottom-up convention add_logo's Tilt measurement
+ *   found) and x left-to-right, 0..1 each, both normalised to the frame regardless of its
+ *   resolution. The title's default horizontal justification is left-aligned, so Center is the
+ *   text's left-anchored position, not its visual centre; x_pct/y_pct are exposed as this raw 0..100
+ *   input rather than a corner enum because the exact anchor behaviour under different text lengths
+ *   and justification modes is not otherwise characterised.
+ * - The scratch timeline inherits the project's default frame rate/resolution (CreateEmptyTimeline
+ *   is called with no explicit settings); if the real target timeline was customised to a different
+ *   rate via set_timeline_format, the compound clip's own internal timing can mismatch it slightly.
+ *   Not measured further; a known v1 limitation, not a blocker.
+ * - Before compounding, the scratch item's own end is extended to at least the requested
+ *   duration_frames (or the real timeline's whole current span, by the same default as add_logo),
+ *   since SetEnd on the OUTER placed item later cannot extend past the compound clip's own native
+ *   length, the same limit any media-backed clip has.
  */
-export function addLogoSnippet(
-  mediaUniqueId: string,
+export function addLowerThirdSnippet(
+  text: string,
+  style: 'Text+' | 'Scroll',
   trackIndex: number,
-  corner: LogoCorner,
-  marginPct: number,
-  widthPct: number,
+  xPct: number,
+  yPct: number,
   opacity: number,
+  opts: {
+    font?: string | undefined;
+    color?: { r: number; g: number; b: number } | undefined;
+    size?: number | undefined;
+  } = {},
   range?: { startFrame: number; durationFrames: number } | undefined,
 ): string {
+  const { font, color, size } = opts;
+  const setExtras = textExtrasLua({ font, size, color });
   const rangeBlock =
     range !== undefined
       ? `local range_start, range_end = ${luaNumber(range.startFrame)}, ${luaNumber(range.startFrame + range.durationFrames)}`
@@ -141,76 +170,73 @@ if track_index > track_count then
   return { ok = false, error = "video track " .. track_index .. " does not exist: the timeline has " .. track_count .. " video track(s); add one in Resolve first",
     track_count = track_count }
 end
-local mp = project:GetMediaPool()
-local wanted_id = ${luaString(mediaUniqueId)}
-local function find_item(folder, id)
-  local clips = folder:GetClipList() or {}
-  for i = 1, #clips do
-    if clips[i]:GetUniqueId() == id then return clips[i] end
-  end
-  local subs = folder:GetSubFolderList() or {}
-  for i = 1, #subs do
-    local found = find_item(subs[i], id)
-    if found then return found end
-  end
-  return nil
-end
-local media_item = find_item(mp:GetRootFolder(), wanted_id)
-if not media_item then return { ok = false, error = "media pool item not found by unique_id: " .. wanted_id } end
-local res = media_item:GetClipProperty("Resolution") or ""
-local asset_w, asset_h = res:match("^(%d+)x(%d+)$")
-asset_w, asset_h = tonumber(asset_w), tonumber(asset_h)
-if not asset_w or not asset_h or asset_w <= 0 or asset_h <= 0 then
-  return { ok = false, error = "could not parse a WxH Resolution clip property: got " .. tostring(res) }
-end
-local settings = tl:GetSettings() or {}
-local timeline_w, timeline_h = n(settings.timelineResolutionWidth), n(settings.timelineResolutionHeight)
-if not timeline_w or not timeline_h or timeline_w <= 0 or timeline_h <= 0 then
-  return { ok = false, error = "could not read the timeline's resolution" }
-end
-local fit_scale = math.min(timeline_w / asset_w, timeline_h / asset_h)
-local target_render_w = ${luaNumber(widthPct)} / 100 * timeline_w
-local zoom = target_render_w / (asset_w * fit_scale)
-local rendered_w = asset_w * fit_scale * zoom
-local rendered_h = asset_h * fit_scale * zoom
-local margin_x = ${luaNumber(marginPct)} / 100 * timeline_w
-local margin_y = ${luaNumber(marginPct)} / 100 * timeline_h
-local slot_x = timeline_w / 2 - margin_x - rendered_w / 2
-local slot_y = timeline_h / 2 - margin_y - rendered_h / 2
-local corner = ${luaString(corner)}
-local pan, tilt = 0, 0
-if corner == "top-left" then pan, tilt = -slot_x, slot_y
-elseif corner == "top-right" then pan, tilt = slot_x, slot_y
-elseif corner == "bottom-left" then pan, tilt = -slot_x, -slot_y
-elseif corner == "bottom-right" then pan, tilt = slot_x, -slot_y
-end
-local added = mp:AppendToTimeline({ { mediaPoolItem = media_item, trackIndex = track_index } }) or {}
-if #added == 0 then
-  return { ok = false, error = "AppendToTimeline returned no items: check that the media pool item supports video" }
-end
-local item = added[1]
 ${rangeBlock}
-local cur_end = item:GetEnd()
+local needed_frames = range_end - range_start
+if needed_frames <= 0 then
+  return { ok = false, error = "the requested range is empty or negative" }
+end
+local mp = project:GetMediaPool()
+local scratch_name = "RLB_lt_scratch_" .. tl:GetUniqueId()
+local scratch = mp:CreateEmptyTimeline(scratch_name)
+if not scratch then
+  return { ok = false, error = "CreateEmptyTimeline failed to create a scratch timeline for the title (a name collision with a stray " .. scratch_name .. " left by a prior failed call, or Resolve refused it)" }
+end
+local function abort(msg)
+  project:SetCurrentTimeline(tl)
+  mp:DeleteTimelines({ scratch })
+  return { ok = false, error = msg }
+end
+scratch:SetCurrentTimecode(scratch:GetStartTimecode())
+local item = scratch:InsertFusionTitleIntoTimeline(${luaString(style)})
+if not item then return abort("InsertFusionTitleIntoTimeline returned nil on the scratch timeline (unexpected)") end
+local comp = item:GetFusionCompByIndex(1)
+if not comp then return abort("the inserted title has no Fusion composition (unexpected)") end
+local tool_list = comp:GetToolList() or {}
+local text_tool = nil
+for i, tool in pairs(tool_list) do
+  local ok, reg_id = pcall(function() return tool:GetAttrs().TOOLS_RegID end)
+  if ok and reg_id == "TextPlus" then text_tool = tool break end
+end
+if not text_tool then return abort("no TextPlus tool found inside the inserted title's composition") end
+if not pcall(function() text_tool:SetInput("StyledText", ${luaString(text)}) end) then
+  return abort("SetInput(StyledText) failed")
+end
+if not pcall(function() text_tool:SetInput("Center", { ${luaNumber(xPct / 100)}, ${luaNumber(yPct / 100)} }) end) then
+  return abort("SetInput(Center) failed while positioning the text")
+end
+${setExtras}if not item:SetEnd(item:GetStart() + needed_frames) then
+  return abort("SetEnd returned false while sizing the title to the requested duration on the scratch timeline")
+end
+local compound = scratch:CreateCompoundClip({ item }, { name = "RLB Lower Third: " .. (${luaString(text)}):sub(1, 40) })
+if not compound then return abort("CreateCompoundClip returned nil") end
+local mpitem = compound:GetMediaPoolItem()
+if not mpitem then return abort("the compound clip's GetMediaPoolItem returned nil (unexpected)") end
+project:SetCurrentTimeline(tl)
+if not mp:DeleteTimelines({ scratch }) then
+  return { ok = false, error = "built the title but could not delete the scratch timeline " .. scratch_name .. "; delete it by hand in Resolve", media_unique_id = mpitem:GetUniqueId() }
+end
+local added = mp:AppendToTimeline({ { mediaPoolItem = mpitem, trackIndex = track_index } }) or {}
+if #added == 0 then
+  return { ok = false, error = "AppendToTimeline returned no items: the title asset was built (media pool item " .. mpitem:GetUniqueId() .. ") but could not be placed; it is left in the Media Pool for manual reuse",
+    media_unique_id = mpitem:GetUniqueId() }
+end
+local placed = added[1]
+local cur_end = placed:GetEnd()
 local function move_fail(call, detail)
-  return { ok = false, error = call .. " returned false: " .. detail, unique_id = item:GetUniqueId(),
-    landed_at = { start = item:GetStart(), ["end"] = item:GetEnd() } }
+  return { ok = false, error = call .. " returned false: " .. detail, unique_id = placed:GetUniqueId(), media_unique_id = mpitem:GetUniqueId(),
+    landed_at = { start = placed:GetStart(), ["end"] = placed:GetEnd() } }
 end
 if range_start >= cur_end then
-  if not item:SetEnd(range_end) then return move_fail("SetEnd", "the requested range is invalid") end
-  if not item:SetStart(range_start) then return move_fail("SetStart", "the requested range is invalid") end
+  if not placed:SetEnd(range_end) then return move_fail("SetEnd", "the requested range is invalid") end
+  if not placed:SetStart(range_start) then return move_fail("SetStart", "the requested range is invalid") end
 else
-  if not item:SetStart(range_start) then return move_fail("SetStart", "the requested range is invalid") end
-  if not item:SetEnd(range_end) then return move_fail("SetEnd", "the requested range is invalid") end
+  if not placed:SetStart(range_start) then return move_fail("SetStart", "the requested range is invalid") end
+  if not placed:SetEnd(range_end) then return move_fail("SetEnd", "the requested range is invalid") end
 end
-local requested = { Scaling = 2, ZoomX = zoom, ZoomY = zoom, Pan = pan, Tilt = tilt,
-  CompositeEnabled = true, CompositeMode = 0, Opacity = ${luaNumber(opacity)} }
-if not item:SetProperties(requested) then
-  return { ok = false, error = "SetProperties returned false after placement", unique_id = item:GetUniqueId(),
-    start = item:GetStart(), ["end"] = item:GetEnd() }
+if not placed:SetProperties({ CompositeEnabled = true, CompositeMode = 0, Opacity = ${luaNumber(opacity)} }) then
+  return { ok = false, error = "SetProperties returned false after placement", unique_id = placed:GetUniqueId(), media_unique_id = mpitem:GetUniqueId() }
 end
-return { ok = true, timeline = tl:GetName(), track_index = track_index, unique_id = item:GetUniqueId(), name = item:GetName(),
-  start = item:GetStart(), ["end"] = item:GetEnd(), duration = item:GetDuration(),
-  zoom = zoom, pan = pan, tilt = tilt, rendered_width = rendered_w, rendered_height = rendered_h,
-  properties = item:GetProperties() or {} }
+return { ok = true, timeline = tl:GetName(), track_index = track_index, unique_id = placed:GetUniqueId(), name = placed:GetName(),
+  media_unique_id = mpitem:GetUniqueId(), start = placed:GetStart(), ["end"] = placed:GetEnd(), duration = placed:GetDuration() }
 `;
 }

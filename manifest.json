@@ -116,7 +116,8 @@
     { "name": "manage_grade_versions", "description": "Lists, adds, loads, deletes or renames a clip's local or remote grade versions." },
     { "name": "reset_grades", "description": "Resets every node of one or more timeline items back to identity." },
     { "name": "add_title", "description": "Inserts a Fusion title at an exact timecode and sets its text, font, colour and size." },
-    { "name": "add_logo", "description": "Places a logo or watermark image on a video track, sized and positioned by corner, margin and width percent." }
+    { "name": "add_logo", "description": "Places a logo or watermark image on a video track, sized and positioned by corner, margin and width percent." },
+    { "name": "add_lower_third", "description": "Builds a text overlay as a reusable compound clip and places it non-destructively on any video track." }
   ],
   "tools_generated": false,
   "privacy_policies": ["https://github.com/saadk408/davinci-resolve-lua-mcp/blob/main/PRIVACY.md"]

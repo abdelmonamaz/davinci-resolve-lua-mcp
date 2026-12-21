@@ -183,3 +183,89 @@ test('add_title surfaces a timecode out of range, a locked track-1 nil, and a mi
     await r.close();
   }
 });
+
+test('add_lower_third refuses without confirm, requires start_frame/duration_frames together, and builds the scratch-timeline/compound-clip Lua with the requested text/position', async () => {
+  const stub = new StubBridge().reply({
+    result: {
+      ok: true,
+      timeline: 'TL',
+      track_index: 2,
+      unique_id: 'lt1',
+      name: 'RLB Lower Third: Jane Doe',
+      media_unique_id: 'mp1',
+      start: 90000,
+      end: 90125,
+      duration: 125,
+    },
+  });
+  const r = await rig(stub);
+  try {
+    const refused = await r.client.callTool({
+      name: 'add_lower_third',
+      arguments: { text: 'Jane "Doe"', track_index: 2 },
+    });
+    assert.equal(refused.isError, true);
+    assert.match(text(refused), /confirm=true/);
+    assert.equal(stub.calls.length, 0, 'refusal never reaches the bridge');
+
+    const mismatched = await r.client.callTool({
+      name: 'add_lower_third',
+      arguments: { text: 'Jane Doe', track_index: 2, start_frame: 90000, confirm: true },
+    });
+    assert.equal(mismatched.isError, true);
+    assert.match(text(mismatched), /together/);
+    assert.equal(stub.calls.length, 0, 'the both-or-neither check never reaches the bridge either');
+
+    const result = structured(
+      await r.client.callTool({
+        name: 'add_lower_third',
+        arguments: {
+          text: 'Jane "Doe"\n',
+          track_index: 2,
+          style: 'Text+',
+          x_pct: 8,
+          y_pct: 15,
+          opacity: 90,
+          font: 'Arial Bold',
+          color: { r: 1, g: 1, b: 1 },
+          size: 0.08,
+          start_frame: 90000,
+          duration_frames: 125,
+          confirm: true,
+        },
+      }),
+    );
+    assert.equal(result['unique_id'], 'lt1');
+    assert.equal(result['media_unique_id'], 'mp1');
+    const code = stub.lastCode();
+    assert.match(code, /local scratch_name = "RLB_lt_scratch_" \.\. tl:GetUniqueId\(\)/);
+    assert.match(code, /InsertFusionTitleIntoTimeline\("Text\+"\)/);
+    assert.match(code, /SetInput\("StyledText", "Jane \\"Doe\\"\\n"\)/);
+    assert.match(code, /SetInput\("Center", \{ 0\.08, 0\.15 \}\)/);
+    assert.match(code, /SetInput\("Font", "Arial Bold"\)/);
+    assert.match(code, /CreateCompoundClip\(\{ item \}/);
+    assert.match(code, /local range_start, range_end = 90000, 90125/);
+    assert.match(code, /CompositeMode = 0, Opacity = 90/);
+  } finally {
+    await r.close();
+  }
+});
+
+test('add_lower_third defaults to the whole current timeline when start_frame/duration_frames are omitted, and surfaces a missing-track refusal as isError', async () => {
+  const stub = new StubBridge().reply(
+    { result: { ok: false, error: 'video track 2 does not exist: the timeline has 1 video track(s); add one in Resolve first', track_count: 1 } },
+  );
+  const r = await rig(stub);
+  try {
+    const noTrack = await r.client.callTool({
+      name: 'add_lower_third',
+      arguments: { text: 'Jane Doe', track_index: 2, confirm: true },
+    });
+    assert.equal(noTrack.isError, true);
+    assert.match(text(noTrack), /video track 2 does not exist/);
+    const code = stub.lastCode();
+    assert.match(code, /local range_start, range_end = tl:GetStartFrame\(\), tl:GetEndFrame\(\)/);
+  } finally {
+    await r.close();
+  }
+});

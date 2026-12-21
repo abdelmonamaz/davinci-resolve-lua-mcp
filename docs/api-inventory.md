@@ -640,6 +640,114 @@ loin du contenu existant sur V1 ; mesuré : `zoom≈0.185`, `pan≈524.8` (posit
 avec la convention mesurée ci-dessus), `tilt≈-254.3` (négatif, donc vers le bas), rendu 128×128 px —
 toutes les mesures ci-dessus confirmées par ce run (75 vérifications passées, 0 échec).
 
-**Hors périmètre, restant pour une session future** : `add_lower_third`, `add_intro_outro`,
-`add_end_card` (conventions d'assets de marque à définir) et `apply_fusion_template`/
-`add_fusion_transition` (nécessite le scripting de `BezierSpline`, non mesuré) restent à construire.
+**Hors périmètre, restant pour une session future** : `add_intro_outro`, `add_end_card`
+(conventions d'assets de marque à définir) et `apply_fusion_template`/`add_fusion_transition`
+(nécessite le scripting de `BezierSpline`, non mesuré) restent à construire ; voir la section
+suivante pour `add_lower_third`, livré depuis.
+
+## Phase 6 (add_lower_third) — incrustation de texte non destructive
+
+`add_title` a une limitation documentée dans sa propre section ci-dessus : `InsertFusionTitleIntoTimeline`
+place toujours sur la piste vidéo 1 et toujours en ripple-insert (jamais un overlay sur une autre
+piste, jamais sans décaler le reste). `add_lower_third` contourne cette limitation par un mécanisme
+mesuré en direct (sondes jetables `.out/probe_compound_title.mjs`, `.out/probe_textplus_inputs.mjs`,
+`.out/probe_center_input.mjs`, `.out/probe_lowerthird_composite.mjs`, `.out/probe_composite_check.mjs`,
+`.gitignore`, sur `"New Project 1"`) plutôt que supposé depuis le `.pyi` :
+
+- **`CreateCompoundClip` est une méthode de `Timeline`, pas de `MediaPool`** — une confusion facile
+  puisque le `.pyi` la documente juste après `Timeline:DeleteClips` (ligne 2860), toujours dans la
+  classe `Timeline` (span 2729-2944), pas `MediaPool` (span 2477-2575). Premier essai
+  (`mp:CreateCompoundClip(...)`) : `attempt to call method 'CreateCompoundClip' (a nil value)` ;
+  corrigé en appelant `tl:CreateCompoundClip(...)` (ici `scratch:CreateCompoundClip(...)`, voir
+  plus bas).
+- **`Timeline:CreateCompoundClip(timelineItems, {name=...})` enveloppe un ou plusieurs
+  `TimelineItem`s déjà placés sur une timeline en un seul nouvel item composite, et
+  `compound:GetMediaPoolItem()` renvoie un `MediaPoolItem` réutilisable** (`GetClipProperty("Type")`
+  lit `"Compound"`), replaçable n'importe où via le mécanisme déjà connu
+  `MediaPool:AppendToTimeline({{mediaPoolItem=..., trackIndex=...}})` — une fois enveloppé, le titre
+  devient un asset Media Pool ordinaire, plaçable sur n'importe quelle piste à n'importe quelle
+  position, de façon non destructive.
+- **`Timeline:DeleteClips(timelineItems, rippleDelete=true)` referme complètement le trou** —
+  confirmé en direct : après un ripple-insert du titre sur une timeline jetable, son enveloppement en
+  compound clip, puis `DeleteClips({compound}, true)`, la piste revient à `remaining_count: 0`
+  (parfaitement propre).
+- **Une fois enveloppé, `TimelineItem:GetFusionCompByIndex(1)` sur l'item COMPOSITE (pas l'item
+  d'origine qu'il contient) renvoie `nil`** — le comp Fusion d'origine est imbriqué un niveau plus
+  profond et n'est plus accessible depuis l'item externe (confirmé : `has_fusion_comp: false,
+  tool_count: 0` après replacement du compound et tentative de lecture de son comp Fusion).
+  **Conséquence directe pour l'implémentation** : texte/police/couleur doivent être réglés sur l'outil
+  TextPlus **avant** l'enveloppement, jamais après ; un lower third déjà placé ne peut être que
+  supprimé et reconstruit, jamais re-texté.
+- **Le compound clip composite avec une vraie transparence alpha** quand il est placé sur une piste
+  vidéo supérieure au-dessus d'un contenu différent sur une piste inférieure — prouvé par un test
+  visuel dédié : timeline V1 = `icon.png` zoomé pour remplir le cadre, V2 = le compound clip du titre
+  positionné près du bas via `Center`, still capturé avec `project:ExportCurrentFrameAsStill(path)`
+  (noter : cette méthode est sur `Project`, pas `Timeline` — `tl:ExportCurrentFrameAsStill` n'existe
+  pas ; un premier essai écrit comme
+  `tl:ExportCurrentFrameAsStill and tl:ExportCurrentFrameAsStill(path)` a aussi révélé un piège Lua
+  distinct, voir plus bas), puis **le PNG résultant relu avec l'outil Read (vision multimodale)** :
+  le logo coloré en fond ET le texte blanc du lower third étaient visibles simultanément, confirmant
+  un compositing par superposition réellement non destructif (pas un remplissage opaque plein cadre).
+- **Piège Lua distinct, trouvé puis corrigé pendant cette même mesure** :
+  `obj:method() and obj:method(x)` où `obj:method` est un appel par syntaxe deux-points ne peut pas
+  être référencé sans invocation immédiate — `function arguments expected near 'and'`. Corrigé en
+  appelant directement `project:ExportCurrentFrameAsStill(path)` (même usage que l'outil déjà livré
+  `capture_frame`).
+- **Les 309 inputs de `TextPlus`** ont été énumérés via `tool:GetInputList()` puis filtrés pour les
+  clés liées à la position. `Center` est un input de table `{x, y, z}`, défaut `{0.5, 0.5, 0}`,
+  confirmé réglable et relu à l'identique après `SetInput("Center", {0.5, 0.2})`. **Mesuré
+  visuellement** (still d'un texte à `Center={0.5, 0.15}` rendu près du bas du cadre) que **l'axe Y va
+  du bas vers le haut** (y faible = près du bas), la même convention bas-vers-haut déjà mesurée pour
+  `Tilt` dans le travail sur `add_logo`, et l'axe X de gauche à droite, tous deux normalisés 0..1 par
+  rapport au cadre quelle que soit sa résolution. **La justification horizontale par défaut du texte
+  est à gauche**, donc `Center` est l'ancrage gauche du texte, pas son centre visuel — nuance
+  documentée honnêtement plutôt que sur-affirmée ; c'est pourquoi `x_pct`/`y_pct` exposent cet input
+  brut 0..100 plutôt qu'une énumération de coin, le comportement exact de l'ancrage sous différentes
+  longueurs de texte et modes de justification n'étant pas autrement caractérisé. `Size` mesuré avec
+  un défaut scalaire `0.09`. Les autres inputs de justification
+  (`HorizontalJustificationLeft/Center/Right`, `VerticalJustificationTop/Center/Bottom`, etc.) se
+  relisent à `0` via `GetInput` et n'ont pas été davantage caractérisés (traités comme des
+  boutons/énumérations, hors périmètre pour la v1).
+- **Une timeline jetable créée par `MediaPool:CreateEmptyTimeline(name)` sans réglages explicites
+  hérite de la fréquence d'images/résolution par défaut du projet** — si la timeline cible réelle a
+  été personnalisée via `set_timeline_format`, le minutage interne du compound clip peut légèrement
+  diverger. Limitation connue de la v1, non mesurée davantage, pas bloquante.
+
+**Conception qui en découle** : construire le titre Fusion sur une timeline jetable (nommée
+`"RLB_lt_scratch_" .. tl:GetUniqueId()` pour une unicité garantie sans dépendre de
+`os.time()`/`math.random`), régler texte/police/couleur/taille et position (`Center` via
+`x_pct/100, y_pct/100`) sur l'outil TextPlus, étendre la durée de l'item jetable lui-même à au moins
+`duration_frames` (puisque `SetEnd` sur l'item externe placé ne pourra ensuite jamais dépasser la
+longueur native du compound clip), l'envelopper avec `CreateCompoundClip`, restaurer la timeline
+réelle comme courante, supprimer la timeline jetable, puis placer l'item Media Pool résultant via
+`AppendToTimeline` + `SetStart`/`SetEnd` (réutilisant le même ordre de déplacement bidirectionnel-sûr
+qu'`add_logo`) sur la piste choisie, et enfin `SetProperties({CompositeEnabled=true,
+CompositeMode=0, Opacity=...})`. En cas d'échec en cours de route, un helper Lua `abort(msg)` restaure
+la timeline courante et supprime la timeline jetable avant de renvoyer `{ok=false, error=msg}` ; si le
+placement sur la timeline réelle échoue APRÈS que le compound clip a été construit avec succès, le
+résultat garde `media_unique_id` pour que rien ne soit perdu silencieusement (laissé dans le Media
+Pool pour réutilisation manuelle).
+
+**Même garde confirm qu'`add_logo`** (`confirm=true` requis) et **même défaut dangereux** : omettre
+`start_frame`/`duration_frames` positionne sur toute la timeline courante, écrasant tout ce qui
+existait déjà sur la piste — le smoke test passe donc un `start_frame`/`duration_frames` explicite,
+loin du contenu existant, pour la même raison que pour `add_logo`/`add_overlay`.
+
+**Bug trouvé uniquement par le smoke test en direct, jamais par les tests unitaires** : le code Lua
+généré contenait `"texte littéral":sub(1, 40)` — en Lua, appeler une méthode directement sur un
+littéral de chaîne sans parenthèses est une erreur de syntaxe (`'}' expected near ':'`), il faut
+`("texte littéral"):sub(1, 40)`. Les tests unitaires ne font que vérifier par motif (regex) le texte
+Lua généré, jamais ne le font réellement analyser par un parseur Lua, donc cette classe de bug n'est
+visible qu'au smoke test en direct contre le vrai pont (`loadstring` échoue avant même la première
+ligne d'exécution, donc l'échec est garanti sans effet de bord : aucune timeline jetable ni aucun
+compound clip n'avait été créé). Corrigé en entourant l'appel de parenthèses.
+
+**Mesuré en direct (`bridge-smoke`, suite complète)** : `add_lower_third` refuse sans confirm, puis
+construit la timeline jetable, enveloppe le titre en compound clip, supprime la timeline jetable et
+place le résultat sur V1 loin du contenu existant ; le smoke test confirme ensuite que la timeline
+jetable a bien disparu et que le compound clip reste présent dans le Media Pool comme asset
+réutilisable — toutes les mesures ci-dessus confirmées par ce run (77 vérifications passées,
+0 échec).
+
+**Hors périmètre, restant pour une session future** : `add_intro_outro`, `add_end_card` et
+`apply_fusion_template`/`add_fusion_transition` restent à construire.

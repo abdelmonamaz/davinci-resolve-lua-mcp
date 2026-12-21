@@ -27,9 +27,12 @@ import {
   manageGradeVersionsSnippet,
   resetGradesSnippet,
 } from './lua/color.js';
-// Phase 6 (Fusion titles, logo placement): same split-by-domain pattern, from the start this time.
-export { addLogoSnippet, addTitleSnippet, type LogoCorner } from './lua/titles.js';
-import { addLogoSnippet, addTitleSnippet } from './lua/titles.js';
+// Phase 6 (Fusion titles, lower thirds): same split-by-domain pattern, from the start this time.
+export { addLowerThirdSnippet, addTitleSnippet } from './lua/titles.js';
+import { addLowerThirdSnippet, addTitleSnippet } from './lua/titles.js';
+// add_logo was split into its own file once add_lower_third pushed lua/titles.ts over its cap.
+export { addLogoSnippet, type LogoCorner } from './lua/logo.js';
+import { addLogoSnippet } from './lua/logo.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1338,6 +1341,8 @@ export function allSnippetSamples(): Record<string, string> {
     addTitleScroll: addTitleSnippet('Scroll', 'générique]]\nfin', '01:02:10:05'),
     addLogo: addLogoSnippet('id "logo"\n', 3, 'bottom-right', 4, 10, 80),
     addLogoFullRange: addLogoSnippet('id2', 1, 'center', 0, 20, 100, { startFrame: 90000, durationFrames: 500 }),
+    addLowerThird: addLowerThirdSnippet('Jane "Doe"\n', 'Text+', 2, 8, 15, 100, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }, { startFrame: 90000, durationFrames: 125 }),
+    addLowerThirdFullRange: addLowerThirdSnippet('Credits', 'Scroll', 1, 50, 50, 70),
     createTimeline: createTimelineSnippet('Montage "v1"', {}),
     createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
     timelineSettings: timelineSettingsSnippet(),
