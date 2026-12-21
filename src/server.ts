@@ -1382,7 +1382,7 @@ export function createServer(deps: ServerDeps): McpServer {
   registerTitleTools(server, { config, guard, runSnippet });
   registerBookendTools(server, { guard, runSnippet });
   registerFusionTemplateTools(server, { config, guard, runSnippet });
-  registerEndCardTools(server, { guard, runSnippet });
+  registerEndCardTools(server, { config, guard, runSnippet });
 
   return server;
 }

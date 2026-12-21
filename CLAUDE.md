@@ -79,9 +79,11 @@ Not negotiable without the user's say-so.
   `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`
   exceeds 300 (current sizes as of
   the 49-tool mark plus the import_timeline_file .otioz fallback and the brand.json wiring into
-  add_title/add_logo: 1397 / 1388 / 222 / 278 / 100 /
-  243 / 122 / 219 / 170 / 57 / 43 / 53 / 103 / 59 / 74 / 203 / 101 / 1183 / 389 / 104 / 68 / 67 /
-  130 / 124 / 81). These are
+  add_title/add_logo/add_lower_third/add_end_card: 1397 / 1388 / 222 / 278 / 100 /
+  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 112 / 1183 / 399 / 104 / 68 / 88 /
+  130 / 124 / 81; `tests/toolsTitles.test.ts` is now 1 line from its own cap -- the next addition
+  there needs either trimming an existing test or moving one out, not raising the number). These
+  are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
   color-grading tools did: the
@@ -126,7 +128,10 @@ Not negotiable without the user's say-so.
   `media_unique_id` is omitted, and the explicit-value-wins merge with brand defaults -- was added
   directly into `serverTitles.ts`'s existing `add_title`/`add_logo` handlers (it had headroom
   under its own cap) rather than a third file, since there was no new Lua snippet or tool
-  registration pattern to separate out;
+  registration pattern to separate out; the same font/colour defaulting was then extended to
+  `add_lower_third` (also in `serverTitles.ts`) and to `add_end_card` (in `serverEndCard.ts`),
+  with the shared `resolveBrandPath()` helper moved from `serverTitles.ts` into `brandKit.ts`
+  itself once a second file needed it, rather than duplicated;
   never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over

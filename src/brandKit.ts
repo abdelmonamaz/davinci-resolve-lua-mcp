@@ -11,6 +11,17 @@
 // missing/unreadable file or invalid JSON -- meaning brand_path itself is wrong -- is an error.
 import { promises as fsp } from 'node:fs';
 import * as path from 'node:path';
+import { expandHome, type Config } from './config.js';
+
+/** Resolves brand_path against config.home/platform and requires it to be absolute, the same
+ * rule import_media's own file_paths already apply -- a brand.json kit lives on disk like any
+ * other input file, never fetched or relative to an implicit cwd. Shared by every tool that
+ * takes a brand_path (add_title/add_logo/add_lower_third/add_end_card and any future one). */
+export function resolveBrandPath(brandPath: string, config: Config): string | { error: string } {
+  const abs = expandHome(brandPath.trim(), config.home, config.platform);
+  if (!path.isAbsolute(abs)) return { error: `brand_path must be absolute, got ${JSON.stringify(brandPath)}` };
+  return abs;
+}
 
 export interface BrandLogoDefaults {
   /** Resolved against brand.json's own directory, per the kit's documented layout. */

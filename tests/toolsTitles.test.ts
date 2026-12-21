@@ -387,3 +387,13 @@ test('add_logo requires either media_unique_id or a brand_path with a usable log
     await r.close();
   }
 });
+
+test('add_lower_third reads brand.json\'s fonts.title/colors.primary as font/color defaults', async () => {
+  const stub = new StubBridge().reply({ result: { ok: true, timeline: 'TL', track_index: 2, unique_id: 'lt2', name: 'x', media_unique_id: 'mp2', start: 0, end: 125, duration: 125 } });
+  const r = await rig(stub);
+  try {
+    const brandPath = await writeBrandKit(r.dirs.root);
+    await r.client.callTool({ name: 'add_lower_third', arguments: { text: 'Jane', track_index: 2, brand_path: brandPath, confirm: true } });
+    assert.match(stub.lastCode(), /SetInput\("Font", "Montserrat-Bold"\)/);
+  } finally { await r.close(); }
+});

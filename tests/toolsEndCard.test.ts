@@ -2,6 +2,8 @@
 // rig as tools.test.ts (tests/helpers/rig.ts), kept in its own file per the split-by-domain convention.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
 import { rig, StubBridge, structured, text } from './helpers/rig.js';
 
 test('add_end_card refuses without confirm, requires duration_frames and sends the build-compound-append Lua', async () => {
@@ -64,4 +66,23 @@ test('add_end_card surfaces a missing track or a build/placement failure as isEr
   } finally {
     await r.close();
   }
+});
+
+test('add_end_card reads brand.json\'s fonts.title/colors.primary as font/color defaults', async () => {
+  const stub = new StubBridge().reply({
+    result: { ok: true, timeline: 'TL', track_index: 1, unique_id: 'ec2', name: 'x', media_unique_id: 'mp2', start: 91000, end: 91090, duration: 90 },
+  });
+  const r = await rig(stub);
+  try {
+    await fsp.writeFile(path.join(r.dirs.root, 'logo.png'), Buffer.from('fake png'));
+    const brandPath = path.join(r.dirs.root, 'brand.json');
+    await fsp.writeFile(brandPath, JSON.stringify({
+      version: 1, name: 'MaMarque',
+      logo: { path: 'logo.png', corner: 'top-left', margin_pct: 6, opacity: 0.5, scale_pct: 12 },
+      fonts: { title: 'Montserrat-Bold', body: 'Inter-Regular' },
+      colors: { primary: '#F2B705', secondary: '#0D0D0D', text: '#FFFFFF' },
+    }));
+    await r.client.callTool({ name: 'add_end_card', arguments: { text: 'Merci', track_index: 1, duration_frames: 90, brand_path: brandPath, confirm: true } });
+    assert.match(stub.lastCode(), /SetInput\("Font", "Montserrat-Bold"\)/);
+  } finally { await r.close(); }
 });
