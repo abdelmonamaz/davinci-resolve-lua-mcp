@@ -2,6 +2,9 @@
 // manage_grade_versions, reset_grades), split out of server.ts to keep that file under its
 // self-imposed line cap (CLAUDE.md). registerColorTools is called once from createServer with the
 // pieces it needs: the already-built guard()/runSnippet() closures and the resolved config.
+// apply_default_look (added later, see its own doc comment) also lives here since it dispatches
+// between apply_look and apply_lut, reusing both their snippets with no new Lua of its own.
+import { promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
@@ -22,7 +25,7 @@ import {
 import type { Envelope } from './channel.js';
 import { anyRecord, asList, dirExists, fail, offsetSchema, ok, type ToolResult, walkLutDir } from './serverSupport.js';
 
-export type ColorToolName = 'list_luts' | 'apply_lut' | 'apply_cdl' | 'apply_look' | 'copy_grade' | 'manage_grade_versions' | 'reset_grades';
+export type ColorToolName = 'list_luts' | 'apply_lut' | 'apply_cdl' | 'apply_look' | 'apply_default_look' | 'copy_grade' | 'manage_grade_versions' | 'reset_grades';
 
 export interface ColorToolDeps {
   config: Config;
@@ -201,6 +204,76 @@ export function registerColorTools(server: McpServer, deps: ColorToolDeps): void
         const r = await runSnippet(applyLookSnippet(unique_ids, file, gradeMode, apply_to_all_layers, KEYFRAME_MODES[keyframe_mode]));
         if ('result' in r) return r.result;
         return ok({ ...r.data, changed: asList(r.data['changed']), failed: asList(r.data['failed']) });
+      }),
+  );
+
+  // 55. apply_default_look ---------------------------------------------------------------------
+  server.registerTool(
+    'apply_default_look',
+    {
+      title: "Apply the brand kit's default look",
+      description:
+        'Resolves brand.json\'s color.default_look (a NAME, e.g. "cine_chaud") inside color.looks_dir to an actual <name>.drx or <name>.cube file (the plan\'s own "looks/*.drx|*.cube" convention) and applies it the same way apply_look or apply_lut would, so a caller never has to guess which of the two tools a given look name needs. Checks for <name>.drx first, then <name>.cube; node_index is required only when the resolved look turns out to be a .cube (a LUT, not a DRX grade). look_name overrides color.default_look when given. Does not apply color.technical_lut first -- that stays a separate, earlier step (apply_lut), per this server\'s own documented tool order. Not gated by confirm, same reasoning as apply_look/apply_lut: both overwrite the same node/grade slot and are reversible by applying something else.',
+      inputSchema: z.object({
+        unique_ids: z.array(z.string().min(1).max(200)).min(1).max(200).describe('TimelineItem unique_id values to apply the look to, from get_timeline_items.'),
+        brand_path: z.string().min(1).max(4000).describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies color.default_look and color.looks_dir.'),
+        look_name: z.string().min(1).max(200).optional().describe("Overrides brand.json's color.default_look when given."),
+        node_index: z.int().min(1).optional().describe('1-based grading node index; required only if the resolved look is a .cube (a LUT).'),
+        grade_mode: z.enum(['none', 'source_timecode', 'start_frames']).default('none').describe('Used only if the resolved look is a .drx; see apply_look.'),
+        apply_to_all_layers: z.boolean().default(false).describe('Used only if the resolved look is a .drx; see apply_look.'),
+        keyframe_mode: z.enum(Object.keys(KEYFRAME_MODES) as [KeyframeModeName, ...KeyframeModeName[]]).default('ALL').describe('Used only if the resolved look is a .drx; see apply_look.'),
+      }),
+      outputSchema: z.looseObject({
+        timeline: z.string(),
+        look_name: z.string(),
+        resolved_path: z.string(),
+        resolved_kind: z.enum(['drx', 'cube']),
+        changed: z.array(z.string()),
+        failed: z.array(anyRecord),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ unique_ids, brand_path, look_name, node_index, grade_mode, apply_to_all_layers, keyframe_mode }) =>
+      guard('apply_default_look', async () => {
+        const absBrandPath = resolveBrandPath(brand_path, config);
+        if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+        const kit = await loadBrandKit(absBrandPath);
+        if ('error' in kit) return fail(kit.error);
+        const resolvedName = look_name ?? kit.color?.defaultLook;
+        if (resolvedName === undefined) {
+          return fail('look_name is required when brand.json has no usable color.default_look');
+        }
+        const looksDir = kit.color?.looksDirAbs;
+        if (looksDir === undefined) {
+          return fail(`brand.json at ${absBrandPath} has no usable color.looks_dir`);
+        }
+        const drxPath = path.join(looksDir, `${resolvedName}.drx`);
+        const cubePath = path.join(looksDir, `${resolvedName}.cube`);
+        const [drxExists, cubeExists] = await Promise.all([
+          fsp.stat(drxPath).then(
+            (s) => s.isFile(),
+            () => false,
+          ),
+          fsp.stat(cubePath).then(
+            (s) => s.isFile(),
+            () => false,
+          ),
+        ]);
+        if (drxExists) {
+          const gradeMode = grade_mode === 'none' ? 0 : grade_mode === 'source_timecode' ? 1 : 2;
+          const r = await runSnippet(applyLookSnippet(unique_ids, drxPath, gradeMode, apply_to_all_layers, KEYFRAME_MODES[keyframe_mode]));
+          if ('result' in r) return r.result;
+          return ok({ ...r.data, look_name: resolvedName, resolved_path: drxPath, resolved_kind: 'drx', changed: asList(r.data['changed']), failed: asList(r.data['failed']) });
+        }
+        if (cubeExists) {
+          if (node_index === undefined) {
+            return fail(`${resolvedName} resolved to a .cube LUT (${cubePath}); node_index is required to apply it`);
+          }
+          const r = await runSnippet(applyLutSnippet(unique_ids, node_index, cubePath));
+          if ('result' in r) return r.result;
+          return ok({ ...r.data, look_name: resolvedName, resolved_path: cubePath, resolved_kind: 'cube', changed: asList(r.data['changed']), failed: asList(r.data['failed']) });
+        }
+        return fail(`neither ${drxPath} nor ${cubePath} exists; check color.looks_dir and the look name`);
       }),
   );
 

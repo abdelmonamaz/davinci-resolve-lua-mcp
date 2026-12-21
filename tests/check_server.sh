@@ -86,6 +86,7 @@ check_cap "$R/tests/brandKit.test.ts" 300
 check_cap "$R/tests/toolsAudio.test.ts" 300
 check_cap "$R/tests/toolsSubtitles.test.ts" 300
 check_cap "$R/tests/toolsRender.test.ts" 300
+check_cap "$R/tests/toolsDefaultLook.test.ts" 300
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi
 exit "$fail"

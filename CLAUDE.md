@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 54-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 55-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -79,16 +79,18 @@ Not negotiable without the user's say-so.
   300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
   `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`/
   `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`/
-  `tests/toolsAudio.test.ts`/`tests/toolsSubtitles.test.ts`/`tests/toolsRender.test.ts`
+  `tests/toolsAudio.test.ts`/`tests/toolsSubtitles.test.ts`/`tests/toolsRender.test.ts`/
+  `tests/toolsDefaultLook.test.ts`
   exceeds 300 (current sizes as of
-  the 54-tool mark -- Phase 7's add_music, Phase 8's import_subtitles and Phase 9's
-  list_render_presets/render_for_platform/render_review, on top of the 49-tool mark's
+  the 55-tool mark -- Phase 7's add_music, Phase 8's import_subtitles, Phase 9's
+  list_render_presets/render_for_platform/render_review and apply_default_look (the
+  default_look->file dispatcher), on top of the 49-tool mark's
   import_timeline_file .otioz fallback and the brand.json wiring into
-  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1313 / 1421 /
-  222 / 294 / 100 /
-  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 146 / 148 / 69 / 77 / 62 / 62 /
+  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1313 / 1428 /
+  222 / 367 / 100 /
+  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 158 / 148 / 69 / 77 / 62 / 62 /
   124 / 115 / 1216 / 399 / 104 / 68 / 88 /
-  130 / 124 / 81 / 85 / 73 / 98). These
+  130 / 124 / 81 / 85 / 73 / 98 / 102). These
   are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
@@ -158,7 +160,18 @@ Not negotiable without the user's say-so.
   left `allSnippetSamples()` (pure test scaffolding consumed by `tests/lua.test.ts`'s `fuscript`
   syntax check, with no business logic of its own to trim) as the thing actually blocking
   `lua.ts`'s own cap, so it moved out to `src/lua/samples.ts`, re-exported the same way, before any
-  of the three new snippet functions were added to it;
+  of the three new snippet functions were added to it; `apply_default_look` (resolving
+  brand.json's `color.default_look` name to a `<looks_dir>/<name>.drx` or `.cube` file and
+  dispatching to `apply_look`/`apply_lut`'s own existing snippets, the small dispatcher the earlier
+  `apply_lut`/`set_cinematic_crop` brand.json wiring had explicitly deferred) needed no new Lua at
+  all, so unlike the three Phase 7-9 domains above it got no `src/lua/*.ts` file of its own -- its
+  registration went directly into `serverColor.ts` (which already registers both tools it
+  dispatches between, with headroom under its own cap) and its `defaultLook`/`looksDirAbs`
+  resolution into `brandKit.ts` (the existing brand.json-reading file, also with headroom); its
+  tests went into their own `tests/toolsDefaultLook.test.ts` rather than `tests/tools.test.ts`,
+  which was too close to its own cap (1216/1300) to comfortably absorb a brand.json-fixture-writing
+  test file, the same reasoning `toolsTitles.test.ts` already documents for its own `writeBrandKit`
+  helper;
   never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
@@ -298,7 +311,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 54 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 55 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing

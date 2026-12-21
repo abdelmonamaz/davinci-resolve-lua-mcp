@@ -112,6 +112,7 @@
     { "name": "apply_lut", "description": "Sets a LUT on one grading node for one or more timeline items." },
     { "name": "apply_cdl", "description": "Sets an ASC CDL correction (slope/offset/power/saturation) on one grading node." },
     { "name": "apply_look", "description": "Applies a saved DRX grade look to one or more timeline items." },
+    { "name": "apply_default_look", "description": "Resolves brand.json's color.default_look to a .drx or .cube file and applies it via apply_look or apply_lut." },
     { "name": "copy_grade", "description": "Copies the full node graph from one reference clip to one or more targets." },
     { "name": "manage_grade_versions", "description": "Lists, adds, loads, deletes or renames a clip's local or remote grade versions." },
     { "name": "reset_grades", "description": "Resets every node of one or more timeline items back to identity." },

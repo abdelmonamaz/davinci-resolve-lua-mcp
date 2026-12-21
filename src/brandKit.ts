@@ -46,6 +46,11 @@ export interface BrandTitleDefaults {
 export interface BrandColorDefaults {
   /** brand.json's color.technical_lut, resolved against brand.json's own directory. */
   technicalLutPath?: string | undefined;
+  /** brand.json's color.default_look: a NAME to resolve inside looksDirAbs to a .drx or .cube
+   * file (the plan's own "looks/*.drx|*.cube" wording), not a path by itself. */
+  defaultLook?: string | undefined;
+  /** brand.json's color.looks_dir, resolved against brand.json's own directory. */
+  looksDirAbs?: string | undefined;
 }
 
 export interface BrandCropDefaults {
@@ -126,9 +131,16 @@ export async function loadBrandKit(brandPath: string): Promise<BrandKitSubset | 
 
   const colorConfig = root['color'];
   if (typeof colorConfig === 'object' && colorConfig !== null) {
-    const technicalLut = str(colorConfig as Record<string, unknown>, 'technical_lut');
-    if (technicalLut !== undefined) {
-      result.color = { technicalLutPath: path.resolve(kitDir, technicalLut) };
+    const c = colorConfig as Record<string, unknown>;
+    const technicalLut = str(c, 'technical_lut');
+    const defaultLook = str(c, 'default_look');
+    const looksDir = str(c, 'looks_dir');
+    if (technicalLut !== undefined || defaultLook !== undefined || looksDir !== undefined) {
+      result.color = {
+        technicalLutPath: technicalLut !== undefined ? path.resolve(kitDir, technicalLut) : undefined,
+        defaultLook,
+        looksDirAbs: looksDir !== undefined ? path.resolve(kitDir, looksDir) : undefined,
+      };
     }
   }
 
