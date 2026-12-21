@@ -932,5 +932,51 @@ longueur, posé juste après l'item `add_lower_third` sur V1 — aucun contenu e
 Node à 124 tests passés, 5 ignorés ; gate de bundle à 48 outils ; smoke complet : 91 checks, 0
 échec.
 
-**Hors périmètre, restant pour une session future** : `add_fusion_transition` (keyframes/
-`BezierSpline`, non mesuré) reste à construire.
+**Hors périmètre à ce moment-là** : `add_fusion_transition` (keyframes/`BezierSpline`, non mesuré)
+restait à construire.
+
+## Phase 6 (add_fusion_transition) — bloqué par deux mesures en direct concordantes
+
+Contrairement à tous les autres outils de la Phase 6, celui-ci n'a pas abouti : deux voies
+distinctes ont été mesurées en direct sur `"New Project 1"`, et les deux se sont révélées
+non fonctionnelles dans cet environnement (Resolve Free 21.2.2.9, hôte Scripts-menu) :
+
+- **`TimelineItem:AddTransition(transitionOptions)`** — une vraie méthode documentée dans le
+  `.pyi` (ajoutée au `README.md`/`CHANGELOG.md` de Blackmagic, ni connue ni anticipée par le plan)
+  qui semblait être la voie naturelle. Mesurée : elle **renvoie systématiquement `nil`**, quels que
+  soient les arguments — y compris l'exemple littéral du `.pyi` lui-même (`category="simple"`,
+  `type="Cross Dissolve"`), y compris un appel sans argument du tout (`AddTransition()`), sur des
+  clips still (`icon.png`, source à 1 image, donc sans marge) ET sur des clips réels extraits du
+  milieu d'un asset multi-images (`"Timeline 1"`, 432 images, avec 50+ images de marge de chaque
+  côté du point de montage) — ce qui élimine l'hypothèse d'un manque de « handles ». Testé aussi
+  avec la page Edit explicitement ouverte (`resolve:OpenPage("edit")`) : même résultat. La méthode
+  existe bien (`type(item.AddTransition) == "function"`), elle ne lève aucune erreur Lua (pas un
+  `pcall` qui échoue, un vrai retour `nil` propre) — tout indique un refus métier silencieux
+  (gating Free/Studio non confirmable sans licence Studio pour comparer, ou une restriction propre
+  à l'automatisation scriptée) plutôt qu'un bug de script de ce côté-ci.
+- **Keyframes Fusion par script** — trois idiomes distincts essayés sur un `Transform` ajouté à une
+  composition Fusion vide (`Timeline:InsertFusionCompositionIntoTimeline`) : affectation indexée par
+  image (`tool.Size[0] = 1.0; tool.Size[24] = 2.0`), défilement de `comp.CurrentTime` combiné à une
+  affectation directe, et l'objet modificateur `comp:BezierSpline({ [0]=1.0, [25]=4.0 })` assigné à
+  `tool.Size` (le `comp:BezierSpline` existe bien : `type(...) == "userdata"`, aucune erreur). Les
+  trois ont été vérifiés par relecture (`tool:GetInput(...)`) ET, pour le troisième, par la preuve
+  la plus forte possible : un titre `"Text+"` réel construit avec un `Transform` intercalé entre le
+  `TextPlus` et le `MediaOut` (`transform.Input = text_tool.Output`, `media_out.Input =
+  transform.Output`), animé de l'échelle 1.0 (image 0) à 4.0 (image 25), placé sur une timeline, et
+  **deux vraies images capturées** (`ExportCurrentFrameAsStill`) à 2 et 24 images d'écart — les deux
+  fichiers PNG se sont révélés **strictement identiques à l'œil**, aucun zoom. Conclusion mesurée,
+  pas supposée : le script Lua de cet hôte peut construire des graphes de nœuds Fusion (confirmé
+  depuis `add_title`) mais ne peut pas les animer dans le temps — ce qui confirme et étend la
+  limite que le plan avait déjà anticipée pour la seule API de la page Edit (« l'API de la page Edit
+  ne pose pas d'images clés ») : elle s'applique aussi au niveau Fusion accessible depuis ce
+  bac à sable.
+
+**Décision (utilisateur, 2026-12-21)** : les deux voies étant closes par des mesures concordantes
+et non par une supposition, `add_fusion_transition` est abandonné plutôt que remplacé par un
+succédané statique (un simple flash de couleur sans animation a été envisagé puis écarté comme trop
+éloigné de l'intention du plan). La Phase 6 est donc considérée **complète** avec ses 6 outils
+livrés (`add_title`, `add_logo`, `add_lower_third`, `add_intro_outro`, `apply_fusion_template`,
+`add_end_card`) ; `add_fusion_transition` reste documenté ici comme bloqué, à reconsidérer
+seulement si une édition Studio ou une version future de Resolve change l'un des deux constats
+ci-dessus. Toute timeline/clip jetable créé pendant ces mesures a été nettoyé du vrai projet après
+chaque sonde (`RLB_probe_*`/`RLB_probe_kf*`), confirmé par `list_timelines`/`list_media_pool_clips`.
