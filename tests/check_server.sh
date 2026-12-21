@@ -68,6 +68,13 @@ check_cap "$D/serverEndCard.ts" 300
 check_cap "$D/lua/reframe.ts" 300
 check_cap "$D/otioBundle.ts" 300
 check_cap "$D/brandKit.ts" 300
+check_cap "$D/lua/samples.ts" 300
+check_cap "$D/lua/audio.ts" 300
+check_cap "$D/serverAudio.ts" 300
+check_cap "$D/lua/subtitles.ts" 300
+check_cap "$D/serverSubtitles.ts" 300
+check_cap "$D/lua/render.ts" 300
+check_cap "$D/serverRender.ts" 300
 check_cap "$R/tests/tools.test.ts" 1300
 check_cap "$R/tests/toolsTitles.test.ts" 400
 check_cap "$R/tests/toolsBookends.test.ts" 300
@@ -76,6 +83,9 @@ check_cap "$R/tests/toolsEndCard.test.ts" 300
 check_cap "$R/tests/otioBundle.test.ts" 300
 check_cap "$R/tests/toolsOtioFallback.test.ts" 300
 check_cap "$R/tests/brandKit.test.ts" 300
+check_cap "$R/tests/toolsAudio.test.ts" 300
+check_cap "$R/tests/toolsSubtitles.test.ts" 300
+check_cap "$R/tests/toolsRender.test.ts" 300
 
 if [ "$fail" -eq 0 ]; then echo "check_server: OK"; fi
 exit "$fail"

@@ -29,7 +29,7 @@ remain available and still run the extracted text exactly as before. Every other
 this file is still documented-not-measured until the checklist in `docs/windows.md` has been run by
 a contributor on that fact.
 
-`README.md` is the user documentation (install, start and stop, the 49-tool table with the `run_lua`
+`README.md` is the user documentation (install, start and stop, the 54-tool table with the `run_lua`
 guide, the settings and `RLB_*` variables, troubleshooting, security, uninstall, the make targets);
 do not repeat it here. `CONTRIBUTING.md` is the contributor guide (branch flow, the gate, the
 release steps, the developer loop). `SECURITY.md` is the reporting policy; `PRIVACY.md` is the
@@ -72,18 +72,23 @@ Not negotiable without the user's say-so.
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
   `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts`,
   `src/serverBookends.ts`, `src/lua/fusionTemplate.ts`, `src/serverFusionTemplate.ts`,
-  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts`, `src/otioBundle.ts` or
-  `src/brandKit.ts` exceeds
+  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts`, `src/otioBundle.ts`,
+  `src/brandKit.ts`, `src/lua/samples.ts`, `src/lua/audio.ts`, `src/serverAudio.ts`,
+  `src/lua/subtitles.ts`, `src/serverSubtitles.ts`, `src/lua/render.ts` or `src/serverRender.ts`
+  exceeds
   300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
   `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`/
-  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`
+  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`/
+  `tests/toolsAudio.test.ts`/`tests/toolsSubtitles.test.ts`/`tests/toolsRender.test.ts`
   exceeds 300 (current sizes as of
-  the 49-tool mark plus the import_timeline_file .otioz fallback and the brand.json wiring into
-  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1397 / 1408 /
+  the 54-tool mark -- Phase 7's add_music, Phase 8's import_subtitles and Phase 9's
+  list_render_presets/render_for_platform/render_review, on top of the 49-tool mark's
+  import_timeline_file .otioz fallback and the brand.json wiring into
+  add_title/add_logo/add_lower_third/add_end_card/apply_lut/set_cinematic_crop: 1313 / 1421 /
   222 / 294 / 100 /
-  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 146 / 1216 / 399 / 104 / 68 / 88 /
-  130 / 124 / 81; `tests/toolsTitles.test.ts` is 1 line from its own cap -- the next addition
-  there needs either trimming an existing test or moving one out, not raising the number). These
+  243 / 122 / 220 / 170 / 57 / 43 / 53 / 103 / 73 / 74 / 203 / 146 / 148 / 69 / 77 / 62 / 62 /
+  124 / 115 / 1216 / 399 / 104 / 68 / 88 /
+  130 / 124 / 81 / 85 / 73 / 98). These
   are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
@@ -138,7 +143,22 @@ Not negotiable without the user's say-so.
   `crop.mode`, in `server.ts`'s own handler, skipping a brand value that is not one of the
   tool's own four ratios or two modes rather than passing it through unchecked) -- both needed
   `BrandKitSubset` itself extended with `color`/`crop` sections, still following the same
-  deliberately-permissive-loader rule;
+  deliberately-permissive-loader rule; `add_music` (Phase 7, placing prepared audio onto an audio
+  track) is a new domain unrelated to any video-track placement mechanism, so it got its own
+  `src/lua/audio.ts` + `src/serverAudio.ts` + `tests/toolsAudio.test.ts` triple, mirroring
+  `add_logo`'s own media_unique_id-or-auto-import-from-path pattern for its `music_path` fallback;
+  `import_subtitles` (Phase 8) is likewise a new domain -- the only tool allowed to create its own
+  track, since a fresh timeline has zero subtitle tracks by default -- so it got
+  `src/lua/subtitles.ts` + `src/serverSubtitles.ts` + `tests/toolsSubtitles.test.ts`;
+  `list_render_presets`/`render_for_platform`/`render_review` (Phase 9) extend the render
+  mechanism `render_current_timeline`/`get_render_status` already established in `lua.ts`/
+  `server.ts` but needed their own `PLATFORM_PRESETS` table and output-dir validation helper, so
+  they got `src/lua/render.ts` + `src/serverRender.ts` + `tests/toolsRender.test.ts` as one more
+  triple rather than growing either shared file; extracting these three new domains' snippets
+  left `allSnippetSamples()` (pure test scaffolding consumed by `tests/lua.test.ts`'s `fuscript`
+  syntax check, with no business logic of its own to trim) as the thing actually blocking
+  `lua.ts`'s own cap, so it moved out to `src/lua/samples.ts`, re-exported the same way, before any
+  of the three new snippet functions were added to it;
   never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
@@ -278,7 +298,7 @@ Targets (`Makefile`; the README has the table): `test` = `test-lua` + `test-node
 - `make bundle` = `npm run bundle` (npm puts the pinned `mcpb` on PATH; never `npx`, unreliable on
   npm 11): `mcpb validate`, `pack`, `info`, then `tests/check_bundle.mjs`, which unpacks with
   `mcpb unpack`, checks the exact file list and the size, and probes the unpacked server over stdio
-  (`tools/list` = 49 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
+  (`tools/list` = 54 tools, `resolve_status.platform` = `process.platform`, no lock left) under temp
   dirs with the self-install off. Two packs give the same file list but different bytes (zip mtime);
   compare with `zipinfo -1`. `make sign` is optional and self-signed.
 - `make dev-register` merges a `davinci-resolve-lua-mcp-dev` entry into the real config after backing
@@ -448,6 +468,20 @@ facts; a point release can change them.
   default and interactive render mode stays off; a render started through the API leaves Resolve on
   the Deliver page although `render_current_timeline` never calls `OpenPage` (from Edit in the
   2026-09-21 smoke run, from Color on 2026-09-24).
+- Measured live (2026-12-21, end-to-end through `render_for_platform`/`render_review` against a
+  real timeline with real media, not the bridge's own empty `RLB_channel`): `Project:StartRendering`
+  with its `isInteractiveMode` argument `false` is documented as non-blocking, but on this build the
+  whole call -- `AddRenderJob` through the `GetRenderJobList()` read-back -- took well over 60s and
+  sometimes over 150s to return, with a real output file actually written by the time it did (a real
+  encode, not a hang: confirmed by `FormatWidth`/`FormatHeight` and file size on disk). This is why
+  `render_for_platform`/`render_review`'s own `renderTimeoutMs` floor (`Math.max(defaultTimeoutMs,
+  60_000)` in `serverRender.ts`) can still be too short for a first real render against substantial
+  content; `render_current_timeline` shares the identical `AddRenderJob`/`StartRendering` sequence
+  and so carries the same risk, previously measured only against short or empty content. A caller
+  hitting the bridge's own `the bridge did not answer request ... within Ns` message here should
+  retry with a larger `RLB_DEFAULT_TIMEOUT_S` rather than assume the bridge died -- `resolve_status`
+  still answers normally while a render call like this is in flight from another process, but not
+  from the same one still waiting on it (the per-request lock is held for that call's own duration).
 
 ### Windows (mostly documented, several facts measured)
 

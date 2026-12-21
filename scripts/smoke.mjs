@@ -280,7 +280,7 @@ function manualCleanup() {
 }
 
 async function smoke() {
-  await check('tools/list has the 49 tools', async () => {
+  await check('tools/list has the 54 tools', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(JSON.stringify(names) === JSON.stringify([...TOOL_NAMES].sort()), `got ${names.length}: ${names.join(' ')}`);

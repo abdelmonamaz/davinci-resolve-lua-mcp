@@ -9,7 +9,9 @@
 //
 // The Phase 5 color-grading snippets live in ./lua/color.ts, split out to keep this file under
 // its self-imposed line cap (CLAUDE.md); re-exported here so every other caller still imports
-// everything Lua-related from this one file.
+// everything Lua-related from this one file. (Each of these re-exports used to need a matching
+// `import` line too, to feed allSnippetSamples() -- that function has since moved to its own
+// ./lua/samples.ts, which imports straight from this file instead, so a bare re-export is enough.)
 export {
   applyCdlSnippet,
   applyLookSnippet,
@@ -19,34 +21,20 @@ export {
   manageGradeVersionsSnippet,
   resetGradesSnippet,
 } from './lua/color.js';
-import {
-  applyCdlSnippet,
-  applyLookSnippet,
-  applyLutSnippet,
-  copyGradeSnippet,
-  manageGradeVersionsSnippet,
-  resetGradesSnippet,
-} from './lua/color.js';
 // Phase 6 (Fusion titles, lower thirds): same split-by-domain pattern, from the start this time.
 export { addLowerThirdSnippet, addTitleSnippet } from './lua/titles.js';
-import { addLowerThirdSnippet, addTitleSnippet } from './lua/titles.js';
 // add_logo was split into its own file once add_lower_third pushed lua/titles.ts over its cap.
 export { addLogoSnippet, type LogoCorner } from './lua/logo.js';
-import { addLogoSnippet } from './lua/logo.js';
 // add_intro_outro is a new domain from the start: whole-timeline ripple-shifting, unrelated to titles/logo.
 export { addIntroOutroSnippet, type BookendPlacement } from './lua/bookends.js';
-import { addIntroOutroSnippet } from './lua/bookends.js';
 // apply_fusion_template is a new domain from the start: generic external Fusion comp import.
 export { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
-import { applyFusionTemplateSnippet } from './lua/fusionTemplate.js';
 // add_end_card is a new domain from the start: it reuses add_lower_third's title/compound mechanism
 // but places with a plain append rather than the start_frame/duration_frames range dance.
 export { addEndCardSnippet } from './lua/endCard.js';
-import { addEndCardSnippet } from './lua/endCard.js';
 // make_vertical_variant is a new domain from the start: it duplicates+resizes a timeline, unrelated
 // to any Phase 6 title/overlay mechanism.
 export { makeVerticalVariantSnippet } from './lua/reframe.js';
-import { makeVerticalVariantSnippet } from './lua/reframe.js';
 
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_RE = /^(\*|[A-Za-z0-9-]{1,64})$/;
@@ -1313,85 +1301,13 @@ return { ok = true, timeline = tl:GetName(), ripple_delete = ripple, deleted_cou
 `;
 }
 
-/** Every snippet with representative arguments, for the syntax-check test. */
-export function allSnippetSamples(): Record<string, string> {
-  return {
-    status: statusSnippet(),
-    projectInfo: projectInfoSnippet(),
-    listProjects: listProjectsSnippet(),
-    listTimelines: listTimelinesSnippet(),
-    listClips: listClipsSnippet(['Bin "one"', 'sub]]bin'], 0, 50),
-    listClipsRoot: listClipsSnippet([], 10, 5),
-    timelineItems: timelineItemsSnippet('video', 1, 0, 100),
-    addMarker: addMarkerSnippet(0, 'Blue', 'name "q"\n', 'note\\', 1),
-    deleteMarkers: deleteMarkersSnippet('All'),
-    deleteMarkersColor: deleteMarkersSnippet('Red'),
-    setCurrentTimeline: setCurrentTimelineSnippet('Timeline 1'),
-    openProject: openProjectSnippet('My "Project"', true),
-    openProjectNoSave: openProjectSnippet('p', false),
-    render: renderSnippet('H.264 Master', '/Users/x/out dir', 'file "name"'),
-    renderNoPreset: renderSnippet(undefined, '/tmp', 'f'),
-    renderStatus: renderStatusSnippet('abc-123'),
-    backupProject: backupProjectSnippet('/Users/x/out "dir"'),
-    duplicateTimeline: duplicateTimelineSnippet('Montage "v2"\n'),
-    importTimelineFile: importTimelineFileSnippet('/Users/x/out "dir"/plan.otio', { timelineName: 'Montage "v1"\n', importSourceClips: true, sourceClipsPath: '/Users/x/footage' }, false),
-    importTimelineFileDryRun: importTimelineFileSnippet('/tmp/plan.fcpxml', { importSourceClips: false }, true),
-    addOverlay: addOverlaySnippet('id "overlay"\n', 2, 100, 50, COMPOSITE_MODES.Screen, 80),
-    addOverlayForward: addOverlaySnippet('id2', 1, 100000, 24, COMPOSITE_MODES.Add, 100),
-    cinematicCropBars: setCinematicCropSnippet(2.39, 'bars'),
-    cinematicCropNative: setCinematicCropSnippet(1.85, 'native'),
-    applyLut: applyLutSnippet(['id "1"', 'id2'], 1, '/Users/x/LUT/N-Log "test".cube'),
-    applyLutClear: applyLutSnippet(['id'], 2, ''),
-    applyCdl: applyCdlSnippet(['id "1"'], 1, [1.1, 0.9, 1.0], [0.05, 0, -0.02], [1, 1, 1], 1.1),
-    applyLook: applyLookSnippet(['id "1"'], '/Users/x/looks/ciné "chaud".drx', 1, true, 0),
-    copyGrade: copyGradeSnippet('src "1"\n', ['tgt1', 'tgt2]]']),
-    manageGradeVersionsList: manageGradeVersionsSnippet('id "1"', 'list', 0),
-    manageGradeVersionsAdd: manageGradeVersionsSnippet('id', 'add', 0, 'naturel "v1"\n'),
-    manageGradeVersionsLoad: manageGradeVersionsSnippet('id', 'load', 1, 'ciné]]'),
-    manageGradeVersionsDelete: manageGradeVersionsSnippet('id', 'delete', 0, 'old "v"'),
-    manageGradeVersionsRename: manageGradeVersionsSnippet('id', 'rename', 0, 'old "v"', 'new "v"\n'),
-    resetGrades: resetGradesSnippet(['id "1"', 'id2']),
-    addTitle: addTitleSnippet('Text+', 'titre "accroche"\n', '01:00:00:00', { durationSeconds: 3, font: 'Arial Bold', color: { r: 1, g: 0.9, b: 0.1 }, size: 0.08 }),
-    addTitleScroll: addTitleSnippet('Scroll', 'générique]]\nfin', '01:02:10:05'),
-    addLogo: addLogoSnippet('id "logo"\n', 3, 'bottom-right', 4, 10, 80),
-    addLogoFullRange: addLogoSnippet('id2', 1, 'center', 0, 20, 100, { startFrame: 90000, durationFrames: 500 }),
-    addLowerThird: addLowerThirdSnippet('Jane "Doe"\n', 'Text+', 2, 8, 15, 100, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }, { startFrame: 90000, durationFrames: 125 }),
-    addLowerThirdFullRange: addLowerThirdSnippet('Credits', 'Scroll', 1, 50, 50, 70),
-    addIntroOutroBoth: addIntroOutroSnippet({ mediaUniqueId: 'id "intro"', trackIndex: 1 }, { mediaUniqueId: 'id2', trackIndex: 1 }),
-    addIntroOnly: addIntroOutroSnippet({ mediaUniqueId: 'id1', trackIndex: 2 }, undefined),
-    addOutroOnly: addIntroOutroSnippet(undefined, { mediaUniqueId: 'id2', trackIndex: 1 }),
-    applyFusionTemplate: applyFusionTemplateSnippet('id "item"', '/Users/x/kit "brand"/end_card.comp'),
-    addEndCard: addEndCardSnippet('Merci d\'avoir regardé "la vidéo"\n', 'Text+', 1, 50, 50, 100, 90, { font: 'Arial Bold', color: { r: 1, g: 1, b: 1 }, size: 0.08 }),
-    makeVerticalVariant: makeVerticalVariantSnippet('Montage "v1" vertical', 1080, 1920),
-    createTimeline: createTimelineSnippet('Montage "v1"', {}),
-    createTimelineWithSettings: createTimelineSnippet('Montage v1', { frameRate: 23.976, width: 3840, height: 2160 }),
-    timelineSettings: timelineSettingsSnippet(),
-    setTimelineFormat: setTimelineFormatSnippet({ frameRate: 29.97, width: 1080, height: 1920 }),
-    setTimelineFormatSingle: setTimelineFormatSnippet({ width: 1080 }),
-    captureFrame: captureFrameSnippet('/Users/x/out "dir"/still.png', undefined),
-    captureFrameAtTimecode: captureFrameSnippet('/tmp/still.png', '01:00:00:12'),
-    createBinRoot: createBinSnippet('B-roll "v2"', []),
-    createBinNested: createBinSnippet('Sub', ['Bin "one"', 'sub]]bin']),
-    findClipFilename: findClipSnippet('clip "1".mp4', 'filename', 50),
-    findClipStartTc: findClipSnippet('01:00:00:00', 'start_tc', 10),
-    findClipAdversarial: findClipSnippet('sub]]bin\\"\n', 'filename', 1),
-    importMedia: importMediaSnippet(['/Users/x/clip "1".mp4', '/tmp/clip2.mp4'], []),
-    importMediaIntoBin: importMediaSnippet(['/tmp/clip.mp4'], ['B-roll']),
-    appendClips: appendClipsSnippet([{ uniqueId: 'id "1"' }, { uniqueId: 'id2', startFrame: 10, endFrame: 59 }], 1),
-    trimTimelineItemStart: trimTimelineItemSnippet('id "1"', 90010, undefined),
-    trimTimelineItemBoth: trimTimelineItemSnippet('id2', 90010, 90099),
-    setClipProperties: setClipPropertiesSnippet('id "1"', { zoomX: 50, pan: 100, croppingEnabled: true, cropLeft: 200, flipX: true, opacity: 40 }),
-    setClipPropertiesSingle: setClipPropertiesSnippet('id2', { rotationAngle: 15 }),
-    deleteTimelineItems: deleteTimelineItemsSnippet(['id "1"', 'id2'], false),
-    deleteTimelineItemsRipple: deleteTimelineItemsSnippet(['id1'], true),
-    setClipColor: setClipColorSnippet(['id "1"', 'id2'], 'Orange'),
-    setClipColorNone: setClipColorSnippet(['id1'], 'None'),
-    setClipsEnabled: setClipsEnabledSnippet(['id "1"', 'id2'], false),
-    setClipsEnabledOn: setClipsEnabledSnippet(['id1'], true),
-    addMarkersBatch: addMarkersBatchSnippet([
-      { frame: 0, color: 'Blue', name: 'name "q"\n', note: 'note\\', duration: 1 },
-      { frame: 50, color: 'Red', name: 'sub]]bin', note: '', duration: 5 },
-    ]),
-    addMarkersBatchSingle: addMarkersBatchSnippet([{ frame: 10, color: 'Green', name: 'n', note: '', duration: 1 }]),
-  };
-}
+// Extracted to ./lua/samples.ts once it reached this file's own line cap (CLAUDE.md) with no
+// business logic left to trim -- pure test scaffolding, so the move costs no caller anything.
+export { allSnippetSamples } from './lua/samples.js';
+// Phase 7 (add_music): a new domain, placing prepared audio onto an audio track.
+export { addMusicSnippet } from './lua/audio.js';
+// Phase 8 (import_subtitles): a new domain, placing an .srt onto a subtitle track.
+export { importSubtitlesSnippet } from './lua/subtitles.js';
+// Phase 9 (list_render_presets, render_for_platform, render_review): a new domain, built on top
+// of the render/renderStatus mechanism already in this file.
+export { listRenderPresetsSnippet, renderForPlatformSnippet, renderReviewSnippet, type Platform } from './lua/render.js';

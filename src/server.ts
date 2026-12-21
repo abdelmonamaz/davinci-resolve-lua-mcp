@@ -1,4 +1,4 @@
-// createServer(): the McpServer with its instructions and the 49 tools. Registration and result
+// createServer(): the McpServer with its instructions and the 54 tools. Registration and result
 // shaping live here; the Lua behind each tool lives in lua.ts; talking to the bridge lives in
 // protocol.ts. Handlers never throw: every failure is an isError result that names the next step.
 import * as fsp from 'node:fs/promises';
@@ -57,10 +57,13 @@ import {
 } from './lua.js';
 import type { Envelope } from './channel.js';
 import { BridgeError, START_INSTRUCTION, type Bridge } from './protocol.js';
+import { registerAudioTools } from './serverAudio.js';
 import { registerBookendTools } from './serverBookends.js';
 import { registerColorTools } from './serverColor.js';
 import { registerEndCardTools } from './serverEndCard.js';
 import { registerFusionTemplateTools } from './serverFusionTemplate.js';
+import { registerRenderTools } from './serverRender.js';
+import { registerSubtitleTools } from './serverSubtitles.js';
 import { registerTitleTools } from './serverTitles.js';
 import { anyRecord, asList, chunkError, errorText, fail, failFrom, isRecord, offsetSchema, ok, parseBinPath, type ToolResult } from './serverSupport.js';
 
@@ -117,6 +120,11 @@ export const TOOL_NAMES = [
   'apply_fusion_template',
   'add_end_card',
   'make_vertical_variant',
+  'add_music',
+  'import_subtitles',
+  'list_render_presets',
+  'render_for_platform',
+  'render_review',
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
@@ -130,9 +138,9 @@ Long synchronous API calls (RenderWithQuickExport, TranscribeAudio, Export, Arch
 
 Destructive tools (delete_markers, delete_timeline_items, trim_timeline_item) require confirm=true; pass it only after the user has agreed. Results are capped (64 KB of JSON by default); list tools paginate with offset and limit, and a truncated run_lua result says so.
 
-There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, add_end_card, render_current_timeline, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template and add_end_card also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. undo_hint reports the last backup this session and how to restore one by hand.
+There is no undo for anything this server does to a project: call backup_project before a series of actions that change it (duplicate_timeline, create_timeline, set_timeline_format, import_timeline_file, add_marker, append_clips, import_media, delete_timeline_items, trim_timeline_item, set_clip_properties, set_clip_color, set_clips_enabled, add_markers_batch, add_overlay, set_cinematic_crop, apply_lut, apply_cdl, apply_look, copy_grade, manage_grade_versions, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, add_end_card, add_music, import_subtitles, render_current_timeline, render_for_platform, render_review, run_lua), especially in a project that is not a scratch project. duplicate_timeline, create_timeline, set_timeline_format, delete_timeline_items, trim_timeline_item, import_timeline_file (unless dry_run is true), add_overlay, set_cinematic_crop, reset_grades, add_title, add_logo, add_lower_third, add_intro_outro, apply_fusion_template, add_end_card and import_subtitles also require confirm=true: they add, remove or change permanent, visible content in the open project, or can silently overwrite an adjacent clip. add_music has no confirm gate (it adds no permanent visible content to the project's picture, matching render_current_timeline's own reasoning), but an explicit start_frame on a track that already has content still needs the same care as any other track move. undo_hint reports the last backup this session and how to restore one by hand.
 
-For a full edit built from an edit_plan.json (the montage-resolve workflow: rush analysis and plan validation happen in the media-lab-mcp companion, which hands this server an .otio via build_timeline_file), the recommended order through this server's own tools is: backup_project; import_timeline_file the .otio into a freshly named timeline; apply_lut, then apply_cdl, then apply_look (technical normalization before a match grade before a creative look); set_cinematic_crop; add_logo, add_title, add_intro_outro and add_end_card; then render_current_timeline once the user has reviewed it. Back up before starting this sequence, not only before each individual tool: the calls compound on one project and there is no undo across them. Give every revision of an edit plan its own new timeline with the version in its name (e.g. "Montage v2", built the same way from scratch rather than edited in place over "Montage v1") so earlier versions stay inspectable side by side; delete an earlier version's timeline only once the user has said the newer one replaces it, under the same confirm=true rule as any other destructive cleanup.
+For a full edit built from an edit_plan.json (the montage-resolve workflow: rush analysis and plan validation happen in the media-lab-mcp companion, which hands this server an .otio via build_timeline_file), the recommended order through this server's own tools is: backup_project; import_timeline_file the .otio into a freshly named timeline; apply_lut, then apply_cdl, then apply_look (technical normalization before a match grade before a creative look); set_cinematic_crop; add_logo, add_title, add_intro_outro and add_end_card; add_music for the soundtrack and import_subtitles for captions; then render_review for a quick check, render_for_platform for delivery (or render_current_timeline with an explicit preset) once the user has reviewed it. Back up before starting this sequence, not only before each individual tool: the calls compound on one project and there is no undo across them. Give every revision of an edit plan its own new timeline with the version in its name (e.g. "Montage v2", built the same way from scratch rather than edited in place over "Montage v1") so earlier versions stay inspectable side by side; delete an earlier version's timeline only once the user has said the newer one replaces it, under the same confirm=true rule as any other destructive cleanup.
 
 import_media's ImportClipInfo dict form (FilePath, StartIndex, EndIndex) is unusable on this build: it silently returns no items. import_media already sends plain file paths instead, which is what actually imports; use it rather than reconstructing ImportMedia in run_lua with the .pyi's documented shape. append_clips never sends AppendToTimeline's recordFrame (it gave inconsistent results in testing): every clip lands after whatever is already on the target video track. trim_timeline_item moves an item's start and/or end to an absolute timeline frame (TimelineItem:SetStart/SetEnd); per the .pyi, extending past an adjacent item on the same track overwrites it, so check get_timeline_items first. set_clip_properties covers Transform, Crop and Opacity/CompositeEnabled/CompositeMode/Scaling only; it does not work on generator items (measured: GetProperties() returns no properties for one) and has no confirm gate since every change it makes is reported back in before/after and is reversible by calling it again. set_clip_color, set_clips_enabled and add_markers_batch likewise have no confirm gate (colour, enabled state and markers are all trivially reversible by calling again); each reports per-item changed/failed lists rather than failing the whole batch on one bad id or occupied frame. find_clip walks every Media Pool bin recursively (there is no built-in recursive search in the .pyi), matching File Name/Clip Name as a plain-text substring (mode "filename", the default) or Start TC exactly (mode "start_tc"); use create_bin instead to find or create a bin by its path. add_overlay never calls AddTrack: track_index must already exist (check get_timeline_items' video_tracks count first), and it never sends AppendToTimeline's recordFrame either, instead moving the appended item into place with SetStart/SetEnd afterward. set_cinematic_crop computes its target height from the timeline's own current width; mode "bars" sets Timeline:SetOutputBlanking (letterbox bars, measured by API call and read-back only, not by inspecting a rendered file), mode "native" shrinks the timeline resolution itself and sets every video-track item's Scaling to Crop so clips fill the narrower frame instead of letterboxing.
 
@@ -148,7 +156,13 @@ add_intro_outro places a Media Pool clip at the start and/or end of the current 
 
 apply_fusion_template imports an external .comp file onto one timeline item (TimelineItem:ImportFusionComp), found by unique_id across every track. Measured: it activates immediately, no separate load call needed, and a second call on the same item replaces its one existing composition instead of adding another (unmeasured on an item that already carries two or more). Whether the result composites over the clip's own footage or fully replaces it depends entirely on how comp_path was authored — this tool cannot tell which from the path alone, so test on a throwaway clip first. Requires confirm=true.
 
-add_end_card reuses add_lower_third's exact build (scratch-timeline Fusion title, text/font/colour/size set on the TextPlus tool, Timeline:CreateCompoundClip) but, unlike add_logo/add_lower_third, has no start_frame/omit-for-whole-timeline option: duration_frames is required, the compound clip is sized to it before compounding, and placement is a plain MediaPool:AppendToTimeline with no SetStart/SetEnd override afterward, so it always lands after whatever already exists on track_index with no risk of overwriting existing content. Requires confirm=true.`;
+add_end_card reuses add_lower_third's exact build (scratch-timeline Fusion title, text/font/colour/size set on the TextPlus tool, Timeline:CreateCompoundClip) but, unlike add_logo/add_lower_third, has no start_frame/omit-for-whole-timeline option: duration_frames is required, the compound clip is sized to it before compounding, and placement is a plain MediaPool:AppendToTimeline with no SetStart/SetEnd override afterward, so it always lands after whatever already exists on track_index with no risk of overwriting existing content. Requires confirm=true.
+
+add_music places a Media Pool audio item on an audio track that must already exist (AppendToTimeline with mediaType=2, an undocumented-but-measured value); when media_unique_id is omitted, music_path is imported automatically first. An optional start_frame move preserves the clip's own natural duration rather than trimming it, since the expected caller (prepare_music, on the media-lab-mcp side) has already faded/trimmed the file to the length it should have.
+
+import_subtitles imports an .srt (MediaPool:ImportMedia; there is no ImportSubtitles call in the .pyi) and places it on a subtitle track with AppendToTimeline's mediaType=3 (also undocumented-but-measured). A fresh timeline has zero subtitle tracks by default, so this is the one placement tool here allowed to create its own track when track_index is omitted; each cue in the file lands as its own separate timeline item, not one item spanning the whole file. Requires confirm=true.
+
+list_render_presets, render_for_platform and render_review extend render_current_timeline's own LoadRenderPreset/AddRenderJob/StartRendering mechanism. None of Resolve's built-in presets actually size the output to a platform's own aspect ratio (measured: "YouTube - 1080p" and "TikTok - 1080p" both default to 1920x1080 landscape), so render_for_platform always forces an explicit FormatWidth/FormatHeight for every platform but master, which is left at its own native resolution. render_review is for a quick low-resolution check, not delivery. All three refuse outright on an empty timeline (AddRenderJob returns no job id); neither render tool requires confirm, matching render_current_timeline's own convention.`;
 
 export type { ToolResult } from './serverSupport.js';
 export { asList } from './serverSupport.js';
@@ -1405,6 +1419,9 @@ export function createServer(deps: ServerDeps): McpServer {
   registerBookendTools(server, { guard, runSnippet });
   registerFusionTemplateTools(server, { config, guard, runSnippet });
   registerEndCardTools(server, { config, guard, runSnippet });
+  registerAudioTools(server, { config, guard, runSnippet });
+  registerSubtitleTools(server, { config, guard, runSnippet });
+  registerRenderTools(server, { config, guard, runSnippet, defaultTimeoutMs });
 
   return server;
 }
