@@ -10,6 +10,7 @@ import { expandHome, isAsciiPath, TIMEOUT_MAX_S, TIMEOUT_MIN_S } from './config.
 import type { InstallResult } from './bridgeInstall.js';
 import type { DocsIndex } from './docsSearch.js';
 import type { Logger } from './log.js';
+import { buildOtiozFallback, removeOtiozFallback } from './otioBundle.js';
 import {
   addMarkerSnippet,
   addMarkersBatchSnippet,
@@ -1190,7 +1191,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: 'Import a timeline file',
       description:
-        "Imports an .otio or .fcpxml file as a new timeline (MediaPool:ImportTimelineFromFile), and reports which items came in linked to a Media Pool clip vs. missing one. Never changes the open project's settings to match the file (set_timeline_format does that, deliberately, if needed). dry_run runs the real import, builds the report, then deletes the timeline again and restores whatever timeline was current, so nothing persists — use it to check a file before committing; it needs no confirm. Without dry_run, adds a permanent, visible timeline to the open project and refuses unless confirm is true.",
+        "Imports an .otio or .fcpxml file as a new timeline (MediaPool:ImportTimelineFromFile), and reports which items came in linked to a Media Pool clip vs. missing one. Never changes the open project's settings to match the file (set_timeline_format does that, deliberately, if needed). dry_run runs the real import, builds the report, then deletes the timeline again and restores whatever timeline was current, so nothing persists — use it to check a file before committing; it needs no confirm. Without dry_run, adds a permanent, visible timeline to the open project and refuses unless confirm is true. A plain .otio can fail to import depending only on which directory it sits in (measured: byte-identical files succeed from one directory and fail from another); on that specific failure this tool automatically retries once from a self-contained .otioz bundle built on the fly (embedding the referenced media, cleaned up afterward either way), so a transient directory-dependent failure resolves itself without a second call.",
       inputSchema: z.object({
         file_path: z.string().min(1).max(4000).describe('Absolute path to the .otio or .fcpxml file ("~" is expanded).'),
         timeline_name: z.string().min(1).max(500).optional().describe('Name for the created timeline. Omit to use whatever name the file/Resolve assigns.'),
@@ -1231,8 +1232,35 @@ export function createServer(deps: ServerDeps): McpServer {
         const r = await runSnippet(
           importTimelineFileSnippet(file, { timelineName: timeline_name, importSourceClips: import_source_clips, sourceClipsPath: clipsPath }, dry_run),
         );
-        if ('result' in r) return r.result;
-        return ok({ ...r.data, linked: asList(r.data['linked']), missing: asList(r.data['missing']) });
+        if (!('result' in r)) return ok({ ...r.data, linked: asList(r.data['linked']), missing: asList(r.data['missing']) });
+
+        // Measured live (2026-12-21): ImportTimelineFromFile can return nil for a plain .otio
+        // depending on its directory alone -- same bytes succeed from one directory and fail from
+        // another, not fixed by retrying or waiting (see otioBundle.ts). A self-contained .otioz
+        // bundle reliably imports regardless of directory, so retry once from one built on the fly,
+        // only for a plain .otio input and only for this specific failure.
+        const sc = r.result.structuredContent as Record<string, unknown> | undefined;
+        const nilImport = typeof sc?.['error'] === 'string' && sc['error'].includes('ImportTimelineFromFile returned nil');
+        if (!nilImport || path.extname(file).toLowerCase() !== '.otio') return r.result;
+
+        let bundlePath: string | undefined;
+        try {
+          const built = await buildOtiozFallback(file, config.stateDir);
+          bundlePath = built.bundlePath;
+          // Without an explicit name, fall back to the caller's own file's name rather than the
+          // generated bundle's -- otherwise a successful fallback names the timeline after an
+          // internal implementation detail the caller never asked for or saw.
+          const fallbackTimelineName = timeline_name ?? path.basename(file, path.extname(file));
+          const r2 = await runSnippet(
+            importTimelineFileSnippet(bundlePath, { timelineName: fallbackTimelineName, importSourceClips: import_source_clips, sourceClipsPath: clipsPath }, dry_run),
+          );
+          if ('result' in r2) return r2.result;
+          return ok({ ...r2.data, file_path: file, linked: asList(r2.data['linked']), missing: asList(r2.data['missing']) });
+        } catch {
+          return r.result;
+        } finally {
+          if (bundlePath) await removeOtiozFallback(bundlePath);
+        }
       }),
   );
 

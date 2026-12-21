@@ -72,12 +72,14 @@ Not negotiable without the user's say-so.
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
   `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts`,
   `src/serverBookends.ts`, `src/lua/fusionTemplate.ts`, `src/serverFusionTemplate.ts`,
-  `src/lua/endCard.ts`, `src/serverEndCard.ts` or `src/lua/reframe.ts` exceeds 300,
-  `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
-  `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`
+  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts` or `src/otioBundle.ts` exceeds
+  300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
+  `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`/
+  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`
   exceeds 300 (current sizes as of
-  the 49-tool mark: 1397 / 1360 / 222 / 278 / 100 / 243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 /
-  64 / 1182 / 271 / 104 / 68 / 67). These are
+  the 49-tool mark plus the import_timeline_file .otioz fallback: 1397 / 1388 / 222 / 278 / 100 /
+  243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 / 74 / 203 / 1183 / 271 / 104 / 68 / 67 / 130 /
+  124). These are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
   color-grading tools did: the
@@ -103,7 +105,15 @@ Not negotiable without the user's say-so.
   `make_vertical_variant` is a new domain too (duplicates and resizes a whole timeline, unrelated to
   any title/overlay mechanism) but its registration fit `server.ts`'s own remaining headroom, so only
   its Lua snippet got a dedicated file, `src/lua/reframe.ts`, with no matching `server*.ts`/test-file
-  split), never
+  split; `import_timeline_file`'s automatic .otioz fallback (added after measuring that
+  `ImportTimelineFromFile` can return nil for a plain .otio depending only on its directory, see
+  "Resolve: measured facts") carries no Lua snippet at all — it is pure TypeScript (parsing OTIO
+  JSON, building a ZIP) unrelated to any existing file's domain, so it got its own
+  `src/otioBundle.ts`, with its orchestration a direct addition to `import_timeline_file`'s own
+  handler in `server.ts` (small enough to fit that file's remaining headroom) and its tests split
+  the usual two ways, `tests/otioBundle.test.ts` for the bundle-building logic in isolation and
+  `tests/toolsOtioFallback.test.ts` for the retry/cleanup orchestration through the stub bridge),
+  never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over
   `src/*.ts` and `src/*/*.ts`, so a split file is still covered.
@@ -424,6 +434,7 @@ From Blackmagic's shipped README unless marked otherwise.
 | `loadfile` (and `dofile`/`io`/`require`/`package`/`debug`) | **measured nil** on the same build, in both the Console and the Scripts-menu host (the macOS "Working" list two sections up does not hold here) — a second, independent regression from `SavePrefs`. `load`/`loadstring`/`setfenv`/`getfenv` are still functions; this is why the request reader is `MediaPool:ImportTimelineFromFile` + `load()` on the extracted text, not `loadfile`, on Windows |
 | `Timeline:Export(path, resolve.EXPORT_OTIO, resolve.EXPORT_NONE)` | **measured working**: writes a real, parseable JSON file at the given path on the same build where `SavePrefs` is nil; the marker lives at `tracks.markers[]` (the Stack level), not inside a child track's own `markers[]` |
 | `MediaPool:ImportTimelineFromFile(path, {importSourceClips=false, setProjectSettings=false})` | **measured working**, including on a minimal OTIO document this project hand-writes (not one Resolve itself exported) with no clips: ~250 ms per call, makes the imported timeline current (restored by the caller afterwards), and `GetMarkers()` on the result round-trips a marker's `Note` byte for byte; `MediaPool:DeleteTimelines({tl})` cleans it up afterwards |
+| `MediaPool:ImportTimelineFromFile` on a plain single-file `.otio` | **measured directory-dependent, not content-dependent**, on Resolve Free 21.2.2.9: the same byte-identical file reliably returns nil from some directories and reliably succeeds from others, with no pattern found in directory age, depth, ACLs or naming (ruled out: a one-time race on a freshly created directory — fails on its very first-ever query and a multi-minute wait does not clear it; a negative cache from a prior failure — a never-before-tried directory can still fail on its first attempt; retrying the identical call — three immediate retries all fail identically; `bmd.fileexists` sees every path fine regardless, so it is this call's own internal logic, not basic file visibility). A self-contained `.otioz` zip bundle (the format OpenTimelineIO's own `otioz` adapter produces: `version.txt` + `content.otio` + `media/<name>` per clip, `target_url` rewritten to the bare relative `media/<name>` path, no `file:` scheme) reliably imports regardless of directory in every case tried — but only when every referenced media file is actually embedded in the zip; a hand-built bundle with `media_policy=AllMissing` (no media copied, ~1 KB) or with the real media left at its external absolute path (zip has no `media/` payload) both also return nil, so the embedding itself, not just the zip container, is load-bearing. `import_timeline_file` now retries automatically through this bundle on exactly this failure for a plain `.otio` input (`src/otioBundle.ts`); not yet tried for `.fcpxml`, which has no otio-plugins adapter installed in this project's own tooling to build a comparable bundle for testing |
 | `Fusion.prefs` | `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Profiles\Default\Fusion.prefs` (forum-sourced, consistent with the `Support\Fusion` layout); still exists, still used by `claude_diag.lua`'s own self-test, no longer the server's channel; documented, not measured |
 | Scripting docs | `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting`; documented, not measured |
 | `fuscript` | `C:\Program Files\Blackmagic Design\DaVinci Resolve\fuscript.exe` (unused by the tooling); documented, not measured |
