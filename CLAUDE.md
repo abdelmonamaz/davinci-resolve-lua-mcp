@@ -72,14 +72,16 @@ Not negotiable without the user's say-so.
   exceeds 400, `src/serverColor.ts` exceeds 500, `src/serverSupport.ts` exceeds 300,
   `src/lua/titles.ts`, `src/lua/logo.ts`, `src/serverTitles.ts`, `src/lua/bookends.ts`,
   `src/serverBookends.ts`, `src/lua/fusionTemplate.ts`, `src/serverFusionTemplate.ts`,
-  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts` or `src/otioBundle.ts` exceeds
+  `src/lua/endCard.ts`, `src/serverEndCard.ts`, `src/lua/reframe.ts`, `src/otioBundle.ts` or
+  `src/brandKit.ts` exceeds
   300, `tests/tools.test.ts` exceeds 1300, `tests/toolsTitles.test.ts` exceeds 400, or
   `tests/toolsBookends.test.ts`/`tests/toolsFusionTemplate.test.ts`/`tests/toolsEndCard.test.ts`/
-  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`
+  `tests/otioBundle.test.ts`/`tests/toolsOtioFallback.test.ts`/`tests/brandKit.test.ts`
   exceeds 300 (current sizes as of
-  the 49-tool mark plus the import_timeline_file .otioz fallback: 1397 / 1388 / 222 / 278 / 100 /
-  243 / 122 / 150 / 170 / 57 / 43 / 53 / 103 / 59 / 74 / 203 / 1183 / 271 / 104 / 68 / 67 / 130 /
-  124). These are
+  the 49-tool mark plus the import_timeline_file .otioz fallback and the brand.json wiring into
+  add_title/add_logo: 1397 / 1388 / 222 / 278 / 100 /
+  243 / 122 / 219 / 170 / 57 / 43 / 53 / 103 / 59 / 74 / 203 / 101 / 1183 / 389 / 104 / 68 / 67 /
+  130 / 124 / 81). These are
   navigability caps, not a
   language or tooling limit: hitting one is a prompt to split the file by domain (as the Phase 5
   color-grading tools did: the
@@ -112,7 +114,19 @@ Not negotiable without the user's say-so.
   `src/otioBundle.ts`, with its orchestration a direct addition to `import_timeline_file`'s own
   handler in `server.ts` (small enough to fit that file's remaining headroom) and its tests split
   the usual two ways, `tests/otioBundle.test.ts` for the bundle-building logic in isolation and
-  `tests/toolsOtioFallback.test.ts` for the retry/cleanup orchestration through the stub bridge),
+  `tests/toolsOtioFallback.test.ts` for the retry/cleanup orchestration through the stub bridge);
+  wiring a Phase 10 montage-kit `brand.json` into `add_title`/`add_logo` as a source of
+  font/colour/logo-placement defaults needed a loader for a JSON file whose shape is owned by the
+  separate `media-lab-mcp` repo's `schemas/brand.py` -- another pure-TypeScript, no-Lua domain
+  unrelated to titles/logo/anything else, so it got its own `src/brandKit.ts` (deliberately
+  permissive: a missing/malformed optional field is left out of its result rather than thrown, so
+  both tools keep working from their own explicit parameters against an incomplete kit) and its
+  own `tests/brandKit.test.ts` for the loader in isolation, while the actual consumption --
+  resolving `brand_path`, the auto-import of `logo.path` into the Media Pool when `add_logo`'s
+  `media_unique_id` is omitted, and the explicit-value-wins merge with brand defaults -- was added
+  directly into `serverTitles.ts`'s existing `add_title`/`add_logo` handlers (it had headroom
+  under its own cap) rather than a third file, since there was no new Lua snippet or tool
+  registration pattern to separate out;
   never
   to just raise the number. `tests/check_server.sh`'s grep gates
   (console.log, process.stdout, child_process, network modules, the raw-Lua-string check) run over

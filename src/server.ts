@@ -1379,7 +1379,7 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   registerColorTools(server, { config, guard, runSnippet });
-  registerTitleTools(server, { guard, runSnippet });
+  registerTitleTools(server, { config, guard, runSnippet });
   registerBookendTools(server, { guard, runSnippet });
   registerFusionTemplateTools(server, { config, guard, runSnippet });
   registerEndCardTools(server, { guard, runSnippet });

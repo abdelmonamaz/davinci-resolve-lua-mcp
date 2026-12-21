@@ -2,23 +2,41 @@
 // established the pattern: a new tool domain gets its own lua/*.ts + server*.ts pair rather than
 // growing lua.ts/server.ts past their caps). registerTitleTools is called once from createServer
 // with the already-built guard()/runSnippet() closures.
+import { promises as fsp } from 'node:fs';
+import * as path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { addLogoSnippet, addLowerThirdSnippet, addTitleSnippet, type LogoCorner } from './lua.js';
+import { loadBrandKit, type BrandLogoDefaults } from './brandKit.js';
 import type { Envelope } from './channel.js';
-import { anyRecord, fail, ok, type ToolResult } from './serverSupport.js';
+import { expandHome, type Config } from './config.js';
+import { addLogoSnippet, addLowerThirdSnippet, addTitleSnippet, importMediaSnippet, type LogoCorner } from './lua.js';
+import { anyRecord, asList, fail, ok, type ToolResult } from './serverSupport.js';
 
 const LOGO_CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'] as const satisfies readonly LogoCorner[];
+
+function brandCorner(corner: string | undefined): LogoCorner | undefined {
+  return corner !== undefined && (LOGO_CORNERS as readonly string[]).includes(corner) ? (corner as LogoCorner) : undefined;
+}
 
 export type TitleToolName = 'add_title' | 'add_logo' | 'add_lower_third';
 
 export interface TitleToolDeps {
+  config: Config;
   guard: (tool: TitleToolName, fn: () => Promise<ToolResult>) => Promise<ToolResult>;
   runSnippet: (code: string, timeoutMs?: number) => Promise<{ data: Record<string, unknown>; env: Envelope } | { result: ToolResult }>;
 }
 
+/** Resolves brand_path against config.home/platform and requires it to be absolute, the same
+ * rule import_media's own file_paths already apply -- a brand.json kit lives on disk like any
+ * other input file, never fetched or relative to an implicit cwd. */
+function resolveBrandPath(brandPath: string, config: Config): string | { error: string } {
+  const abs = expandHome(brandPath.trim(), config.home, config.platform);
+  if (!path.isAbsolute(abs)) return { error: `brand_path must be absolute, got ${JSON.stringify(brandPath)}` };
+  return abs;
+}
+
 export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void {
-  const { guard, runSnippet } = deps;
+  const { config, guard, runSnippet } = deps;
 
   // 43. add_title -------------------------------------------------------------------------------
   server.registerTool(
@@ -26,15 +44,16 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
     {
       title: 'Insert a Fusion title',
       description:
-        'Inserts a Fusion title (Timeline:InsertFusionTitleIntoTimeline) at an exact timecode and sets its text, and optionally its font, RGB colour and size, on the title composition\'s TextPlus tool. Measured: this is a ripple INSERT, landing on video track 1 no matter how many video tracks exist (there is no API to target another track): any clip spanning timecode is split in two and everything from that point on is pushed later by the title\'s duration. There is no non-destructive overlay placement available from this .pyi. Of the accepted style names, only "Text+" and "Scroll" are offered: "Text" builds a Text3D group with no plain text input to set; "Scroll" contains two text lines and only the first is set. duration_s, when given, trims the item\'s end to that length using the current timeline\'s own frame rate; omitted, it keeps Resolve\'s own default title duration. Requires confirm=true: it reorders every clip after timecode on video track 1.',
+        'Inserts a Fusion title (Timeline:InsertFusionTitleIntoTimeline) at an exact timecode and sets its text, and optionally its font, RGB colour and size, on the title composition\'s TextPlus tool. Measured: this is a ripple INSERT, landing on video track 1 no matter how many video tracks exist (there is no API to target another track): any clip spanning timecode is split in two and everything from that point on is pushed later by the title\'s duration. There is no non-destructive overlay placement available from this .pyi. Of the accepted style names, only "Text+" and "Scroll" are offered: "Text" builds a Text3D group with no plain text input to set; "Scroll" contains two text lines and only the first is set. duration_s, when given, trims the item\'s end to that length using the current timeline\'s own frame rate; omitted, it keeps Resolve\'s own default title duration. brand_path, when given, reads a Phase 10 montage-kit brand.json and uses its fonts.title/colors.primary as defaults for font/color whenever those are omitted here (an explicit font/color takes precedence; a brand.json missing either field just leaves that default unset). Requires confirm=true: it reorders every clip after timecode on video track 1.',
       inputSchema: z.object({
         text: z.string().min(1).max(2000).describe('Text for the title\'s TextPlus tool (StyledText).'),
         timecode: z.string().min(8).max(32).describe('Timeline timecode (e.g. "01:00:10:00") to insert at; must be within the timeline\'s range.'),
         style: z.enum(['Text+', 'Scroll']).default('Text+').describe('Fusion title name accepted by InsertFusionTitleIntoTimeline on this build; "Text" is not offered (see description).'),
         duration_s: z.number().positive().max(3600).optional().describe('Trims the inserted item to this many seconds; omitted keeps Resolve\'s own default title duration.'),
-        font: z.string().min(1).max(200).optional().describe('Font name for the TextPlus tool; an unknown name is silently ignored by Fusion, not reported as an error.'),
-        color: z.object({ r: z.number().min(0).max(1), g: z.number().min(0).max(1), b: z.number().min(0).max(1) }).optional().describe('RGB text colour, each channel 0..1.'),
+        font: z.string().min(1).max(200).optional().describe('Font name for the TextPlus tool; an unknown name is silently ignored by Fusion, not reported as an error. Defaults to brand_path\'s fonts.title when omitted and brand_path is given.'),
+        color: z.object({ r: z.number().min(0).max(1), g: z.number().min(0).max(1), b: z.number().min(0).max(1) }).optional().describe('RGB text colour, each channel 0..1. Defaults to brand_path\'s colors.primary when omitted and brand_path is given.'),
         size: z.number().positive().max(10).optional().describe('TextPlus "Size" input (a normalised float; Resolve\'s own default is 0.1).'),
+        brand_path: z.string().min(1).max(4000).optional().describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies font/color defaults; see description.'),
         confirm: z.boolean().default(false).describe('Must be true: this ripple-inserts into video track 1 at timecode, splitting and shifting whatever is there.'),
       }),
       outputSchema: z.looseObject({
@@ -48,10 +67,20 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ text, timecode, style, duration_s, font, color, size, confirm }) =>
+    async ({ text, timecode, style, duration_s, font, color, size, brand_path, confirm }) =>
       guard('add_title', async () => {
         if (!confirm) return fail('refused: inserting this title needs confirm=true (it ripple-inserts into video track 1 at timecode); ask the user, then call again');
-        const r = await runSnippet(addTitleSnippet(style, text, timecode, { durationSeconds: duration_s, font, color, size }));
+        let resolvedFont = font;
+        let resolvedColor = color;
+        if (brand_path !== undefined) {
+          const absBrandPath = resolveBrandPath(brand_path, config);
+          if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+          const kit = await loadBrandKit(absBrandPath);
+          if ('error' in kit) return fail(kit.error);
+          resolvedFont = resolvedFont ?? kit.title?.font;
+          resolvedColor = resolvedColor ?? kit.title?.color;
+        }
+        const r = await runSnippet(addTitleSnippet(style, text, timecode, { durationSeconds: duration_s, font: resolvedFont, color: resolvedColor, size }));
         return 'result' in r ? r.result : ok(r.data);
       }),
   );
@@ -62,14 +91,15 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
     {
       title: 'Place a logo or watermark',
       description:
-        'Places a Media Pool image (AppendToTimeline, like add_overlay) on a video track that must already exist, sized and positioned by corner/margin/width_pct, and forced to Scaling=Fit so the math holds. Measured: the placement math scales the image\'s FULL native canvas (not its visible content; Resolve does not know about transparent padding baked into a PNG), so a logo with a lot of built-in padding renders smaller than width_pct and corner/margin_pct suggest, measured to the asset\'s own edge. Pan is pixels right of centre, Tilt is pixels up from centre (the .pyi documents only the pixel-magnitude range, not the sign; this was confirmed by rendering a still and reading it back). Omitting start_frame/duration_frames spans the whole current timeline, and the SetStart/SetEnd that places it there overwrites everything already on that track (measured: this destroyed three unrelated test clips on the same track in testing) — safe only on an empty track; give an explicit range on any track with existing content. Requires confirm=true: it adds a visible, permanent clip, like add_overlay.',
+        'Places a Media Pool image (AppendToTimeline, like add_overlay) on a video track that must already exist, sized and positioned by corner/margin/width_pct, and forced to Scaling=Fit so the math holds. Measured: the placement math scales the image\'s FULL native canvas (not its visible content; Resolve does not know about transparent padding baked into a PNG), so a logo with a lot of built-in padding renders smaller than width_pct and corner/margin_pct suggest, measured to the asset\'s own edge. Pan is pixels right of centre, Tilt is pixels up from centre (the .pyi documents only the pixel-magnitude range, not the sign; this was confirmed by rendering a still and reading it back). Omitting start_frame/duration_frames spans the whole current timeline, and the SetStart/SetEnd that places it there overwrites everything already on that track (measured: this destroyed three unrelated test clips on the same track in testing) — safe only on an empty track; give an explicit range on any track with existing content. brand_path, when given, reads a Phase 10 montage-kit brand.json: when media_unique_id is omitted, its logo.path is imported into the Media Pool automatically and used; its logo.corner/margin_pct/scale_pct/opacity become defaults for the corresponding parameters below whenever those are omitted (an explicit value takes precedence; logo.opacity there is a 0..1 fraction, scaled to this tool\'s 0..100 here). Requires confirm=true: it adds a visible, permanent clip, like add_overlay.',
       inputSchema: z.object({
-        media_unique_id: z.string().min(1).max(200).describe('Media Pool item unique_id (an image), from import_media.'),
+        media_unique_id: z.string().min(1).max(200).optional().describe('Media Pool item unique_id (an image), from import_media. Omit to import brand_path\'s logo.path automatically instead (brand_path is then required).'),
+        brand_path: z.string().min(1).max(4000).optional().describe('Absolute path to a brand.json (Phase 10 montage-kit). Supplies the image and placement defaults; see description.'),
         track_index: z.int().min(1).max(500).describe('1-based video track; must already exist (check get_timeline_items\' video_tracks count), never created here.'),
-        corner: z.enum(LOGO_CORNERS).default('bottom-right').describe('Where to anchor the image, measured from its own native canvas edge, not its visible content.'),
-        margin_pct: z.number().min(0).max(50).default(4).describe('Margin from the frame edge to the asset edge, as a percent of timeline width/height; ignored for "center".'),
-        width_pct: z.number().positive().max(100).default(10).describe('Target width of the asset\'s native canvas as a percent of the timeline width (not its visible content, see description).'),
-        opacity: z.number().min(0).max(100).default(100),
+        corner: z.enum(LOGO_CORNERS).optional().describe('Where to anchor the image, measured from its own native canvas edge, not its visible content. Defaults to brand_path\'s logo.corner, else "bottom-right".'),
+        margin_pct: z.number().min(0).max(50).optional().describe('Margin from the frame edge to the asset edge, as a percent of timeline width/height; ignored for "center". Defaults to brand_path\'s logo.margin_pct, else 4.'),
+        width_pct: z.number().positive().max(100).optional().describe('Target width of the asset\'s native canvas as a percent of the timeline width (not its visible content, see description). Defaults to brand_path\'s logo.scale_pct, else 10.'),
+        opacity: z.number().min(0).max(100).optional().describe('Defaults to brand_path\'s logo.opacity (there a 0..1 fraction, scaled here to 0..100), else 100.'),
         start_frame: z.int().min(0).max(1_000_000_000).optional().describe('Absolute timeline frame to start at; requires duration_frames too. Omit both for the whole current timeline.'),
         duration_frames: z.int().min(1).max(1_000_000_000).optional().describe('Length in frames; requires start_frame too. Omit both for the whole current timeline.'),
         confirm: z.boolean().default(false).describe('Must be true: this adds a visible, permanent clip to the timeline.'),
@@ -91,14 +121,53 @@ export function registerTitleTools(server: McpServer, deps: TitleToolDeps): void
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ media_unique_id, track_index, corner, margin_pct, width_pct, opacity, start_frame, duration_frames, confirm }) =>
+    async ({ media_unique_id, brand_path, track_index, corner, margin_pct, width_pct, opacity, start_frame, duration_frames, confirm }) =>
       guard('add_logo', async () => {
         if (!confirm) return fail('refused: placing this logo needs confirm=true; ask the user, then call again');
         if ((start_frame === undefined) !== (duration_frames === undefined)) {
           return fail('start_frame and duration_frames must be given together, or both omitted for the whole current timeline');
         }
+
+        let effectiveMediaId = media_unique_id;
+        let brandLogo: BrandLogoDefaults | undefined;
+        if (brand_path !== undefined) {
+          const absBrandPath = resolveBrandPath(brand_path, config);
+          if (typeof absBrandPath !== 'string') return fail(absBrandPath.error);
+          const kit = await loadBrandKit(absBrandPath);
+          if ('error' in kit) return fail(kit.error);
+          brandLogo = kit.logo;
+          if (effectiveMediaId === undefined) {
+            if (brandLogo === undefined) {
+              return fail(`brand.json at ${absBrandPath} has no usable logo.path; pass media_unique_id explicitly instead`);
+            }
+            try {
+              const st = await fsp.stat(brandLogo.filePath);
+              if (!st.isFile()) return fail(`${brandLogo.filePath} is not a file`);
+            } catch {
+              return fail(`brand logo file not found: ${brandLogo.filePath}`);
+            }
+            const imp = await runSnippet(importMediaSnippet([brandLogo.filePath], []));
+            if ('result' in imp) return imp.result;
+            const imported = asList<Record<string, unknown>>(imp.data['imported']);
+            const importedId = imported[0]?.['unique_id'];
+            if (typeof importedId !== 'string') {
+              return fail(`could not import brand logo ${brandLogo.filePath} into the Media Pool`);
+            }
+            effectiveMediaId = importedId;
+          }
+        }
+        if (effectiveMediaId === undefined) {
+          return fail('media_unique_id is required when brand_path is not given');
+        }
+
+        const resolvedCorner = corner ?? brandCorner(brandLogo?.corner) ?? 'bottom-right';
+        const resolvedMargin = margin_pct ?? brandLogo?.marginPct ?? 4;
+        const resolvedWidth = width_pct ?? brandLogo?.widthPct ?? 10;
+        const resolvedOpacity =
+          opacity ?? (brandLogo?.opacityFraction !== undefined ? Math.min(100, Math.max(0, brandLogo.opacityFraction * 100)) : undefined) ?? 100;
+
         const range = start_frame !== undefined && duration_frames !== undefined ? { startFrame: start_frame, durationFrames: duration_frames } : undefined;
-        const r = await runSnippet(addLogoSnippet(media_unique_id, track_index, corner, margin_pct, width_pct, opacity, range));
+        const r = await runSnippet(addLogoSnippet(effectiveMediaId, track_index, resolvedCorner, resolvedMargin, resolvedWidth, resolvedOpacity, range));
         return 'result' in r ? r.result : ok(r.data);
       }),
   );
