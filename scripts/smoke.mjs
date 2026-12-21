@@ -54,9 +54,11 @@ const TOOL_NAMES = [
   'delete_timeline_items', 'trim_timeline_item', 'set_clip_properties',
   'set_clip_color', 'set_clips_enabled', 'add_markers_batch', 'find_clip', 'set_timeline_format',
   'import_timeline_file', 'add_overlay', 'set_cinematic_crop',
-  'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'copy_grade', 'manage_grade_versions', 'reset_grades',
+  'list_luts', 'apply_lut', 'apply_cdl', 'apply_look', 'apply_default_look', 'copy_grade',
+  'manage_grade_versions', 'reset_grades',
   'add_title', 'add_logo', 'add_lower_third', 'add_intro_outro', 'apply_fusion_template', 'add_end_card',
-  'make_vertical_variant',
+  'make_vertical_variant', 'add_music', 'import_subtitles', 'list_render_presets', 'render_for_platform',
+  'render_review',
 ];
 const SMOKE_TIMELINE = 'bridge-smoke';
 const WATCHDOG_MS = 10 * 60 * 1000;
